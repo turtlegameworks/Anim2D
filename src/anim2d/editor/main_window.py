@@ -76,7 +76,7 @@ class EditorWindow(QMainWindow):
         # windows can be any size
         self.timeline_dock = self._dock("Timeline", self._scrolled(self.timeline), Qt.DockWidgetArea.BottomDockWidgetArea)
         self.dopesheet_dock = self._dock("Dopesheet", self.timeline.sheet, Qt.DockWidgetArea.BottomDockWidgetArea)
-        self.graph_dock = self._dock("Graph", self.timeline.graph, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.graph_dock = self._dock("Graph", self.timeline.graph_panel, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.splitDockWidget(self.timeline_dock, self.dopesheet_dock, Qt.Orientation.Vertical)
         self.tabifyDockWidget(self.dopesheet_dock, self.graph_dock)
         self.dopesheet_dock.raise_()

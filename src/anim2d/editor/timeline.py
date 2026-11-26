@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu,
                                QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .document import EditorError, KeyRef
-from .graph import GraphView
+from .graph import GraphPanel, GraphView
 from .state import EditorState
 
 NAME_W = 190
@@ -309,6 +309,7 @@ class TimelinePanel(QWidget):
         self.state = state
         self.sheet = Dopesheet(state)
         self.graph = GraphView(state, self.sheet)
+        self.graph_panel = GraphPanel(self.graph)  # the graph with its toolbar (the Graph window)
         self.sheet.selection_changed.connect(self.graph.update)  # the window shows the sheet and graph in docks
         self.setup_button = QPushButton("Setup")
         self.animate_button = QPushButton("Animate")

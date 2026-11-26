@@ -106,6 +106,11 @@ The handle under the mouse turns white. Dragging the bone itself (not a handle) 
 before with the active tool. Shear is also in Properties (Shear X / Y) and has its own keys.
 Region attachments have no shear, as in Spine.
 
+**Box select:** with the Select tool, drag from empty space to draw a selection box; every bone it
+touches is selected. Hold **Shift** or **Ctrl** to add to the selection. With another transform tool,
+**Ctrl+drag** from empty space draws the box (a plain drag still moves the selection). While a mesh or
+shape is selected, the box selects its vertices instead.
+
 ## Typical workflow
 
 1. **File → Set images folder…** to a folder of PNGs. They appear under *Images*.
@@ -141,17 +146,44 @@ Region attachments have no shear, as in Spine.
 * Shows each value channel as a curve, for example rotate, x and y of translate, red to alpha
   of a colour, and IK mix and softness. It shows the rows of the selected keys, or every row of
   the selected bone, slot or IK constraint. Click a channel name to hide or show it.
-* Drag a key point up or down to change its value. The curves around it keep their shape.
-* Select a key to see its bezier handles: the outgoing handle and the previous segment's
-  incoming handle. Drag them to shape the curve. Each channel has its own handles, as in Spine 4.0.
-  Handle times stay inside their segment.
-* To shape a linear or stepped segment, choose **Curve → Bezier (edit handles in the graph)**.
-  This gives straight-line handles that do not change the motion until you drag them.
+* The controls follow Maya's Graph Editor:
+
+  | Do this | How |
+  |---|---|
+  | Select keys | Click a key, or drag a box in empty space. **Shift** toggles, **Ctrl** removes, **Ctrl+Shift** adds. **Ctrl+A** selects all. A plain click in empty space clears the selection |
+  | Move keys (**W**, Move tool) | Drag a key, or middle-drag anywhere, to move the selected keys in time and value. **Shift+middle-drag** keeps the move to time or to value, whichever way you drag first. Times snap to frames |
+  | Scale keys (**R**, Scale tool) | Drag a key, or middle-drag anywhere: the selected keys scale around the point you pressed. Right or left scales time, up or down scales values; 150 px doubles or halves. **Shift** keeps it to one direction |
+  | Gizmo | Selected keys show the tool's gizmo. **Move**: drag the yellow square to move freely, the red arrow for time only, the green arrow for value only. **Scale**: a box around the keys. Drag a corner to scale both ways, or an edge handle to scale time (left/right) or values (top/bottom); the opposite side stays put. One key has nothing to scale, so it gets no scale box |
+  | Tangents | Toolbar or right-click: **Auto**, **Spline**, **Clamped**, **Linear**, **Flat**, **Plateau**, **Stepped** (see below) |
+  | Break / Unify | **Break**: the key's two handles move on their own. **Unify**: they stay in one line, and the button lines them up now |
+  | Weighted | On: dragging a handle changes its length and angle. Off: the handle keeps its length and only its angle changes |
+  | View | **F** frames the selected keys, **A** frames everything. Alt+middle-drag pans (a middle-drag with nothing selected also pans). Alt+right-drag zooms. Wheel zooms values, Ctrl+wheel zooms time |
+
+* Selection is per key and channel. For example, you can select translate x without y. Keys
+  picked in the dopesheet have all their channels selected. Moving in time always moves the
+  whole key, because a Spine key holds every channel.
+* Tangent types:
+  * **Auto**: smooth, and never overshoots a neighbouring key. First, last and peak keys are flat.
+  * **Spline**: smooth through the neighbouring keys, so it can overshoot.
+  * **Clamped**: like Spline, but flat where a neighbouring key has the same value.
+  * **Linear**: straight towards each neighbouring key.
+  * **Flat**: horizontal, so the motion eases in and out at the key.
+  * **Plateau**: like Spline, but never goes past the keyed values. Peaks, first and last keys are flat.
+  * **Stepped**: holds the value until the next key.
+* Spine stores no tangent type, so the type is turned into the bezier handles on both sides of
+  the key (each 1/3 of its segment long). The key does not remember its type: after moving keys,
+  apply the type again if you want it recalculated. Break/Unify is kept in the project and
+  left out of exports.
+* With unified tangents, dragging one handle turns the key's other handle with it, and the other
+  handle keeps its length. Handles count as unified when they are in one line and the key is not
+  broken. Handle times stay inside their segment. Each channel has its own handles, as in Spine 4.0.
+* To shape a linear or stepped segment, choose **Curve → Bezier (edit handles in the graph)**,
+  or apply a tangent type. This gives handles you can drag.
 * Double-click a curve to add a key there without changing the motion: the bezier segment
   is split in two (de Casteljau). The game samples each segment at 9 points, so after a split
   the motion follows the true curve slightly more closely (well under 1% of the value range).
-* Wheel zooms values, Ctrl+wheel zooms time, middle-drag pans, **F** fits the curves.
-* Deform rows show their 0 → 1 blend per segment; their handles can be edited, their values cannot.
+* Deform rows show their 0 → 1 blend per segment. You can move them in time and edit their
+  handles (Linear and Flat work), but not their values.
 
 **Preview** (shown in Animate mode; View → Preview)
 
@@ -200,7 +232,8 @@ including bone transform modes and shear. The editor therefore shows the pose th
 * **Create:** select a region attachment and click **Convert to mesh…** (columns × rows grid). The mesh
   keeps the same name, so existing attachment keys still work, and it looks exactly like the region.
 * **Edit the shape (Setup mode):** select the mesh (or its slot) to see the wireframe. Click a vertex,
-  or Ctrl+click to select several, then drag with Translate, Rotate or Scale. With no vertices
+  or Ctrl+click to select several (or drag a box with the Select tool; Shift or Ctrl adds to the
+  selection), then drag with Translate, Rotate or Scale. With no vertices
   selected, the whole mesh is transformed. UVs stay, so the image stretches with the vertices.
 * **Add and remove vertices (Setup mode):** **Alt+click** inside the mesh to add an interior vertex,
   or on the outline to add an outline (hull) vertex. Select vertices and press **Delete** (or
@@ -571,6 +604,7 @@ Region names are the image paths (`parts/arm`), as the Spine runtimes look them 
 | Undo/redo for every edit, project save/load | ✅ |
 | Dopesheet box select, select all, copy/paste of keys (onto other bones), retiming | ✅ |
 | Graph editor: per-channel curves, key values, bezier handles, adding keys on a curve | ✅ |
+| Graph editor, Maya-style: box select, move (W, middle-drag, Shift to constrain) and scale (R) keys, Auto/Spline/Clamped/Linear/Flat/Plateau/Stepped tangents, break/unify, weighted handles, frame all/selected | ✅ |
 | Preview: plays animations on its own (speed, loop, skin), crossfades like the runtime's AnimationState | ✅ |
 | Setup / Animate interfaces with their own layouts; key buttons per transform; gizmos for translate, rotate, scale, shear | ✅ |
 | Spine-style tool bar (typed values, Local/Parent/World axes, compensation, select/visible/name options) and tree (search, filters, eye column, New…, Set Parent, Add to Skin, Split, skin placeholders, inherit flags) | ✅ |

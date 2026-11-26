@@ -61,6 +61,12 @@ def drag(widget, a: QPointF, b: QPointF, steps: int = 4):
     mouse(widget, "release", b)
 
 
+def show_graph(panel, qapp):
+    panel.graph_panel.resize(900, 430)
+    panel.graph_panel.show()
+    qapp.processEvents()
+
+
 def row_y(sheet, index: int) -> float:
     return RULER_H + index * ROW_H + ROW_H / 2 - sheet.scroll_y
 
@@ -97,8 +103,7 @@ def test_plain_click_in_empty_space_moves_playhead(panel):
 
 def test_graph_drag_value_handle_and_insert(panel, qapp):
     sheet, graph, st = panel.sheet, panel.graph, panel.state
-    graph.resize(900, 400)
-    graph.show()
+    show_graph(panel, qapp)
     sheet.selected = {KeyRef("bones", "arm", "rotate", 0.5)}
     graph.repaint()
     qapp.processEvents()
@@ -133,8 +138,7 @@ def test_graph_drag_value_handle_and_insert(panel, qapp):
 
 def test_graph_shows_selected_bone_rows_and_legend_toggles(panel, qapp):
     graph, st = panel.graph, panel.state
-    graph.resize(900, 400)
-    graph.show()
+    show_graph(panel, qapp)
     panel.sheet.selected = set()
     st.select("bone", "arm")
     graph.repaint()
