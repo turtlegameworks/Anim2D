@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import random
 
-from ..models.effect import EASE_IN, EASE_OUT
+from ..models.effect import EASE_IN, EASE_OUT, Color
 from .builder import EffectBuilder
 from .casual_generators import BOUNCE, _glow
 from .more_generators import _size, _span
@@ -273,6 +273,136 @@ def float_letters(b: EffectBuilder, rng: random.Random) -> None:
         b.rotate(bone, lu(1), 10.0)
         tint = "primary" if i % 2 == 0 else "secondary"
         b.alpha(slot, [(lu(0), 0.0), (lu(0.2), 1.0), (lu(0.6), 1.0, EASE_IN), (lu(1), 0.0)], tint=tint)
+
+
+def _mix(a: Color, c: Color, f: float, alpha: float) -> Color:
+    return Color(a.r + (c.r - a.r) * f, a.g + (c.g - a.g) * f, a.b + (c.b - a.b) * f, alpha)
+
+
+def fire_eruption(b: EffectBuilder, rng: random.Random) -> None:
+    """Fire eruption: a flash opens into a glowing ground disc, a column of bubbly flame bursts up with
+    fire ribbons swirling round its base, then breaks into rising embers while a ground sigil fades."""
+    s = b.settings
+    height = float(s["height"])
+    disc = float(s["disc_width"])
+    blob = float(s["blob_size"])
+    count = int(s["blobs"])
+    squash = 0.55  # the ground plane seen at an angle
+    hot, warm = b.secondary, b.primary
+    cool = _mix(warm, Color(1.0, 0.3, 0.5), 0.6, 1.0)  # what the fire cools to as it breaks up
+
+    # 1. Flash and its ring, opening onto the ground.
+    flash = _glow(b, "flash", "flash", disc * 0.55, [(0.0, 0.0), (0.03, 1.0), (0.1, 1.0, EASE_IN), (0.24, 0.0)],
+                  tint="white")
+    b.scale(flash, 0.0, 0.2, curve=EASE_OUT)
+    b.scale(flash, 0.05, 1.0)
+    b.scale(flash, 0.24, 0.3)
+    b.rotate(flash, 0.0, 0.0)
+    b.rotate(flash, 0.24, 25.0)
+    rs = _size(b, "ring", disc * 0.5)
+    bone = b.bone("flash_ring")
+    slot = b.slot("flash_ring", bone, "ring", tint="secondary", blend="additive", scale_x=rs, scale_y=rs)
+    b.show(slot, 0.02, 1.0)
+    b.scale(bone, 0.02, 0.3, 0.3, curve=EASE_OUT)
+    b.scale(bone, 0.1, 1.0, 1.0)
+    b.scale(bone, 0.24, 2.6, 2.6 * squash * 1.6)
+    b.alpha(slot, [(0.02, 0.0), (0.05, 1.0), (0.12, 0.9, EASE_IN), (0.24, 0.0)], tint="secondary")
+
+    # 2. The ground: a warm disc, its rim and the sigil (on a squashed bone so they lie flat).
+    _glow(b, "disc", "glow", disc * 1.6, [(0.05, 0.0), (0.18, 1.0), (0.55, 0.9, EASE_IN), (0.9, 0.0)],
+          tint="primary", squash=squash)
+    _glow(b, "disc_core", "glow", disc * 0.9, [(0.05, 0.0), (0.15, 1.0), (0.4, 0.6, EASE_IN), (0.75, 0.0)],
+          tint="secondary", squash=squash)
+    ground = b.bone("ground", scale_y=squash)
+    rim_bone = b.bone("rim", parent=ground)
+    rim = b.slot("rim", rim_bone, "ring", blend="additive", scale_x=disc / 256 * 1.05, scale_y=disc / 256 * 1.05)
+    b.show(rim, 0.08, 1.0)
+    b.scale(rim_bone, 0.08, 0.6, curve=EASE_OUT)
+    b.scale(rim_bone, 0.2, 1.0)
+    b.alpha(rim, [(0.08, 0.0), (0.2, 0.7), (0.6, 0.5, EASE_IN), (0.88, 0.0)])
+    sig_bone = b.bone("sigil", parent=ground)
+    sig = b.slot("sigil", sig_bone, "sigil", blend="additive", scale_x=_size(b, "sigil", disc * 0.6),
+                 scale_y=_size(b, "sigil", disc * 0.6))
+    b.show(sig, 0.25, 1.0)
+    _turn(b, sig_bone, 0.25, 1.0, 40.0)
+    b.alpha(sig, [(0.25, 0.0), (0.4, 0.75), (0.8, 0.6, EASE_IN), (1.0, 0.0)])
+
+    # 3. The column: blobs burst up one above the other, the top ones biggest, then break apart.
+    bs = _size(b, "blob", 1.0)
+    for i in range(count):
+        f = i / max(1, count - 1)
+        start = 0.18 + 0.1 * f
+        top = height * f ** 0.85
+        # A narrow stem that swells into a lumpy head: the top few blobs spread out and grow.
+        head = max(0.0, (f - 0.65) / 0.35)
+        x = rng.uniform(-0.1, 0.1) * blob + (0.45 * blob * (1 if i % 2 else -1) * head if f < 1 else 0.0)
+        top -= 0.25 * blob * head * (1 if f < 1 else 0)
+        size = blob * (0.5 + 0.35 * f + 0.55 * head) * rng.uniform(0.9, 1.1)
+        bone = b.bone(f"blob_{i + 1:02d}")
+        slot = b.slot(f"blob_{i + 1:02d}", bone, "blob", tint="secondary", scale_x=bs * size, scale_y=bs * size)
+        b.show(slot, start, 1.0)
+        burst = start + 0.14
+        split = 0.5 + 0.08 * (1 - f) + rng.uniform(0.0, 0.04)
+        gone = min(1.0, split + rng.uniform(0.18, 0.26))
+        drift = rng.uniform(-0.5, 0.5) * blob
+        b.translate(bone, start, 0.0, 0.0, curve=EASE_OUT)
+        b.translate(bone, burst, x, top)
+        b.translate(bone, split, x, top + height * 0.06, curve=EASE_OUT)
+        b.translate(bone, gone, x + drift, top + height * rng.uniform(0.2, 0.35))
+        b.scale(bone, start, 0.2, curve=EASE_OUT)
+        b.scale(bone, burst, 1.0)
+        b.scale(bone, split, 1.05, curve=EASE_IN)
+        b.scale(bone, gone, 0.25)
+        b.color(slot, start, hot.with_alpha(0.0))
+        b.color(slot, start + 0.03, hot)
+        b.color(slot, split, _mix(hot, warm, 0.6, 1.0), curve=EASE_IN)
+        b.color(slot, gone, cool.with_alpha(0.0))
+        if f > 0.7:  # light spots on the big bubbles at the top
+            for k in range(2):
+                hb = b.bone(f"blob_{i + 1:02d}_shine_{k + 1}", parent=bone,
+                            x=size * rng.uniform(-0.2, 0.2), y=size * rng.uniform(0.0, 0.25))
+                hs_size = size * rng.uniform(0.2, 0.32)
+                hs = b.slot(f"blob_{i + 1:02d}_shine_{k + 1}", hb, "blob", tint="white",
+                            scale_x=bs * hs_size, scale_y=bs * hs_size)
+                b.show(hs, burst - 0.04, 1.0)
+                b.alpha(hs, [(burst - 0.04, 0.0), (burst, 0.6), (split, 0.45, EASE_IN), (split + 0.1, 0.0)],
+                        tint="white")
+
+    # 4. Fire ribbons swirling round the base of the column.
+    swirl = b.bone("swirl", scale_y=squash)
+    for i in range(int(s["swirls"])):
+        start = 0.22 + i * 0.05
+        lu = _span(start, min(1.0, start + 0.45))
+        bone = b.bone(f"ribbon_{i + 1:02d}", parent=swirl, rotation=i * 360.0 / max(1, int(s["swirls"])))
+        reach = disc * rng.uniform(0.3, 0.42)
+        sc = disc * 0.5 / b.image_size("ribbon")[1]
+        slot = b.slot(f"ribbon_{i + 1:02d}", bone, "ribbon", tint="secondary",
+                      x=reach, scale_x=sc * 1.1, scale_y=sc)
+        b.show(slot, lu(0), 1.0)
+        _turn(b, bone, lu(0), lu(1), -320.0)
+        b.scale(bone, lu(0), 0.4, curve=EASE_OUT)
+        b.scale(bone, lu(0.4), 1.0)
+        b.scale(bone, lu(1), 1.35)
+        b.translate(bone, lu(0), 0.0, 0.0)
+        b.translate(bone, lu(1), 0.0, height * 0.35 / squash)
+        b.alpha(slot, [(lu(0), 0.0), (lu(0.15), 1.0), (lu(0.6), 0.8, EASE_IN), (lu(1), 0.0)], tint="secondary")
+
+    # 5. Embers rising out of the plume as it breaks up.
+    es = _size(b, "ember", 1.0)
+    for i in range(int(s["embers"])):
+        start = rng.uniform(0.48, 0.72)
+        lu = _span(start, min(1.0, start + rng.uniform(0.2, 0.3)))
+        y = height * rng.uniform(0.3, 1.0)
+        x = rng.uniform(-0.6, 0.6) * blob
+        size = blob * rng.uniform(0.08, 0.16)
+        bone = b.bone(f"ember_{i + 1:02d}", x=x, y=y)
+        slot = b.slot(f"ember_{i + 1:02d}", bone, "ember", blend="additive", scale_x=es * size, scale_y=es * size)
+        b.show(slot, lu(0), 1.0)
+        b.translate(bone, lu(0), 0.0, 0.0, curve=EASE_OUT)
+        b.translate(bone, lu(1), rng.uniform(-0.3, 0.3) * blob, height * rng.uniform(0.3, 0.6))
+        b.color(slot, lu(0), warm.with_alpha(0.0))
+        b.color(slot, lu(0.1), warm)
+        b.color(slot, lu(1), cool.with_alpha(0.0))
 
 
 def flame_rise(b: EffectBuilder, rng: random.Random) -> None:

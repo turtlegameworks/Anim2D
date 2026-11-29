@@ -98,10 +98,32 @@ def test_ctrl_box_with_a_transform_tool_adds_bones(win):
     assert win.doc.bone("a")["x"] == -150 and win.doc.bone("b")["x"] == 150  # nothing moved
 
 
-def test_translate_drag_on_empty_space_still_moves(win):
+@pytest.mark.parametrize("tool", ["translate", "rotate", "scale"])
+def test_transform_tool_drag_on_empty_space_box_selects(win, tool):
+    # like Maya: with Move / Rotate / Scale, a drag from empty space box-selects (the gizmo transforms)
+    win.state.tool = tool
+    win.state.select("bone", "b")
+    drag(win.viewport, screen(win, -220, 80), screen(win, -100, -80))
+    assert win.state.selected_bones() == ["a"]
+    assert win.doc.bone("a")["x"] == -150 and win.doc.bone("b")["x"] == 150  # nothing moved
+
+
+def test_transform_tool_click_on_empty_space_keeps_the_selection(win):
     win.state.tool = "translate"
     win.state.select("bone", "b")
-    drag(win.viewport, screen(win, 0, 300), screen(win, 50, 300))
+    p = screen(win, 0, 300)
+    drag(win.viewport, p, p + QPointF(1, 1))
+    assert win.state.selected_bones() == ["b"]
+    assert win.doc.bone("b")["x"] == 150
+
+
+def test_translate_gizmo_still_moves(win):
+    win.state.tool = "translate"
+    win.state.select("bone", "b")
+    win.viewport.repaint()  # draws the gizmo
+    QApplication.processEvents()
+    origin = screen(win, 150, 0)
+    drag(win.viewport, origin, origin + QPointF(50, 0))  # the free-move box at the bone's origin
     assert win.doc.bone("b").get("x", 0) > 150
     assert win.state.selected_bones() == ["b"]
 

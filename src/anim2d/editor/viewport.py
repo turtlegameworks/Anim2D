@@ -1211,7 +1211,9 @@ class Viewport(QWidget):
             return
         hit = self.pick(pos)
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
-        if tool == "select" or (ctrl and tool in MULTI_SELECT_TOOLS):
+        # Box select: from anywhere with the Select tool (or with Ctrl); with the transform tools, like Maya,
+        # from empty space too (the gizmo handles transform; a click on nothing keeps the selection).
+        if tool == "select" or (tool in MULTI_SELECT_TOOLS and (ctrl or hit is None)):
             target = self._marquee_target(hit, shape, ctrl)
             if target is not None:  # box select; a click without a drag acts as before (see end_drag)
                 add = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))

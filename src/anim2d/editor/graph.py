@@ -867,10 +867,15 @@ class GraphView(QWidget):
         menu.exec(event.globalPos())
 
     def wheelEvent(self, event) -> None:
-        up = event.angleDelta().y() > 0
+        delta = event.angleDelta().y() or event.angleDelta().x()  # some mice report x while a modifier is held
+        if not delta:
+            return
+        up = delta > 0
         if event.modifiers() & Mod.ControlModifier:
-            self.sheet.frame_px = max(2.0, min(80.0, self.sheet.frame_px * (1.2 if up else 1 / 1.2)))
+            # Ctrl + wheel stretches (up) or squashes (down) time around the cursor, like Maya
+            self.sheet.zoom_time(1.2 ** (delta / 120), event.position().x())
             self.sheet.update()
+            event.accept()
         else:
             factor = 1 / 1.2 if up else 1.2
             v = self.y_to_value(event.position().y())

@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "id": "fire_eruption",
+  "version": 1,
+  "name": "Fire Eruption",
+  "category": "gameplay",
+  "description": "A flash opens a glowing fire circle on the ground, a column of bubbling flame erupts with swirling fire ribbons, then breaks into rising embers: fire spells, geysers, eruptions.",
+  "tags": [
+    "fire",
+    "eruption",
+    "geyser",
+    "spell",
+    "magic",
+    "flame",
+    "embers",
+    "burst",
+    "gameplay"
+  ],
+  "generator": "fire_eruption",
+  "generator_version": 1,
+  "source_duration_seconds": 1.5,
+  "supports_loop": false,
+  "required_features": [
+    "bones",
+    "regions",
+    "slot_color",
+    "attachment_keys",
+    "bezier_curves"
+  ],
+  "preview": null,
+  "images": {
+    "flash": "images/flash.png",
+    "glow": "images/glow.png",
+    "ring": "images/ring.png",
+    "blob": "images/blob.png",
+    "ember": "images/ember.png",
+    "ribbon": "images/ribbon.png",
+    "sigil": "images/sigil.png"
+  },
+  "common_overrides": {
+    "duration": {
+      "default": 1.5,
+      "min": 0.3,
+      "max": 5.0
+    },
+    "primary_color": {
+      "default": "ff7a1fff"
+    },
+    "secondary_color": {
+      "default": "ffd84aff"
+    }
+  },
+  "parameters": {
+    "height": {
+      "type": "number",
+      "default": 150,
+      "min": 30,
+      "max": 600,
+      "label": "Column height",
+      "unit": "px"
+    },
+    "disc_width": {
+      "type": "number",
+      "default": 180,
+      "min": 40,
+      "max": 600,
+      "label": "Ground circle",
+      "unit": "px"
+    },
+    "blob_size": {
+      "type": "number",
+      "default": 60,
+      "min": 10,
+      "max": 240,
+      "label": "Flame blob size",
+      "unit": "px"
+    },
+    "blobs": {
+      "type": "integer",
+      "default": 9,
+      "min": 3,
+      "max": 30,
+      "label": "Flame blobs"
+    },
+    "swirls": {
+      "type": "integer",
+      "default": 3,
+      "min": 0,
+      "max": 8,
+      "label": "Fire ribbons"
+    },
+    "embers": {
+      "type": "integer",
+      "default": 16,
+      "min": 0,
+      "max": 60,
+      "label": "Embers",
+      "group": "advanced"
+    }
+  }
+}
