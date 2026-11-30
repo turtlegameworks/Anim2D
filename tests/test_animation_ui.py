@@ -15,35 +15,9 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from anim2d.editor.document import Document, KeyRef  # noqa: E402
-from anim2d.editor.state import EditorState  # noqa: E402
-from anim2d.editor.timeline import RULER_H, ROW_H, TimelinePanel  # noqa: E402
+from anim2d.editor.timeline import RULER_H, ROW_H  # noqa: E402
 
 ROTATE = KeyRef("bones", "arm", "rotate", 0)
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
-def panel(qapp):
-    doc = Document()
-    doc.add_bone("root", "arm", length=50)
-    doc.add_bone("root", "leg", length=50)
-    doc.add_animation("wave")
-    for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
-        doc.set_bone_key("wave", "arm", "rotate", t, value=v)
-    doc.set_bone_key("wave", "arm", "translate", 0.5, x=10, y=5)
-    state = EditorState(doc)
-    state.set_mode("animate")
-    p = TimelinePanel(state)
-    p.resize(900, 300)
-    p.show()
-    p.sheet.resize(900, 300)
-    p.sheet.show()
-    qapp.processEvents()
-    return p
 
 
 def mouse(widget, kind, pos: QPointF, button=Qt.MouseButton.LeftButton, modifiers=Qt.KeyboardModifier.NoModifier):

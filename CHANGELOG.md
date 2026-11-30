@@ -3,7 +3,31 @@
 All notable changes to Anim2D. Versions follow [semantic versioning](https://semver.org/). Before 1.0,
 minor versions may change file formats, but older files keep opening.
 
-## 0.20.0 (unreleased)
+## 0.21.0 (unreleased)
+
+A Maya-style Graph editor, box selection in the viewport, and the Fire Eruption preset.
+
+### Added
+
+* **Graph editor tools** (the Graph window, with a toolbar): box-select keys (Shift toggles, Ctrl removes,
+  Ctrl+Shift adds), a **Move** tool (W) and a **Scale** tool (R) with on-curve gizmos, middle-drag to move or
+  scale the selected keys (Shift+middle-drag keeps to one direction), and per-channel selection (translate x
+  without y).
+* **Tangent types** in the Graph: Auto, Spline, Clamped, Linear, Flat, Plateau and Stepped, baked into the
+  bezier handles; **Break** / **Unify** tangents; **Weighted** handles. Double-click a curve to add a key.
+* **Graph view:** F frames the selection, A frames everything, Alt+middle-drag pans, Alt+right-drag zooms,
+  Ctrl+wheel stretches time around the cursor (also in the dopesheet).
+* **Box select in the viewport:** drag from empty space to select bones, or the vertices of the mesh or shape
+  being edited. Shift or Ctrl adds to the selection.
+* **Fire Eruption** preset: a fire circle opens, a column of flame erupts with swirling ribbons, then breaks
+  into rising embers.
+
+### Changed
+
+* In the Graph, dragging a key moves it with the Move or Scale tool instead of only changing its value.
+* Delete with the Graph focused deletes the selected keys, never the selected bone or slot.
+
+## 0.20.0 (2026-11-18)
 
 Export for Spine 4.1, 4.2 and 4.3 runtimes, Playblast, and working on several bones at once.
 

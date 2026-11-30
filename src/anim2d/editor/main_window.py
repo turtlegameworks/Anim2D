@@ -539,16 +539,18 @@ class EditorWindow(QMainWindow):
             self.validation_label.setStyleSheet("color: #8ee08e")
 
     def doc_undo(self) -> None:
+        self.timeline.graph.end_drag()  # a graph drag in progress would re-apply its edit afterwards
         self.doc.undo()
 
     def doc_redo(self) -> None:
+        self.timeline.graph.end_drag()
         self.doc.redo()
 
     def delete_selected(self) -> None:
         if self.timeline.sheet.hasFocus() or self.timeline.graph.hasFocus():
             # Delete in the dopesheet or graph removes keys, never the selected bone or slot
             if self.timeline.graph.hasFocus():
-                self.timeline.graph.channel_sel.clear()
+                self.timeline.graph.channel_sel = set()
             self.timeline.sheet.delete_selected()
             return
         sel = self.state.selection

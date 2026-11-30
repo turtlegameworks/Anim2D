@@ -74,13 +74,16 @@ class KeyRef:
 
 
 def _strip_editor_key_fields(node: Any) -> None:
-    """Remove the editor's own key fields (BROKEN_FIELD) from an exported animation."""
+    """Remove the editor's own key fields (BROKEN_FIELD) from an exported animation. Keys are the
+    items of timeline lists; dicts above them map user-chosen names (bones, slots, skins) to
+    timelines, so a bone named like the field is left alone."""
     if isinstance(node, dict):
-        node.pop(BROKEN_FIELD, None)
         for v in node.values():
             _strip_editor_key_fields(v)
     elif isinstance(node, list):
         for v in node:
+            if isinstance(v, dict):
+                v.pop(BROKEN_FIELD, None)
             _strip_editor_key_fields(v)
 
 
@@ -1443,10 +1446,11 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         self.notify()
         return out
 
-    def _segment_curve(self, keys: list[dict[str, Any]], reader, names, i: int) -> list[float] | None:
-        """Segment i's handles as a list (a linear segment becomes a straight bezier); None for the
-        last key or a stepped segment."""
-        if i < 0 or i + 1 >= len(keys) or keys[i].get("curve") == "stepped":
+    def _segment_curve(self, keys: list[dict[str, Any]], reader, names, i: int,
+                       convert_stepped: bool = False) -> list[float] | None:
+        """Segment i's handles as a list (a linear segment, or with convert_stepped a stepped one,
+        becomes a straight bezier); None for the last key or a stepped segment."""
+        if i < 0 or i + 1 >= len(keys) or keys[i].get("curve") == "stepped" and not convert_stepped:
             return None
         curve = keys[i].get("curve")
         if isinstance(curve, list) and len(curve) >= 4 * len(names):
@@ -1462,51 +1466,82 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
     def set_tangents(self, animation: str, items: list[tuple[KeyRef, int]], kind: str, record: bool = True) -> int:
         """Maya-style tangent type for channels of keys: auto, spline, clamped, linear, flat, plateau
         (baked into the bezier handles on both sides of the key, each 1/3 of its segment long) or
-        stepped (the segment after the key holds). Returns how many key channels changed."""
+        stepped (the segment after the key holds). Returns how many key channels changed.
+
+        A Spine key's segment is stepped for all its channels or none, so Stepped, and replacing a
+        stepped segment after a key, need every channel of that key selected. A stepped segment
+        before the key is the previous key's hold and stays. Nothing is recorded when nothing changes."""
         if kind != "stepped" and kind not in cv.TANGENT_TYPES:
             raise EditorError(f"Unknown tangent type: {kind}")
         anim = self.animation(animation)
-        self._begin("Tangents", record)
-        if kind == "stepped":
-            refs = list({r for r, _ in items})
-            self.set_curve(animation, refs, "stepped", record=False)
-            return len(items)
-        changed = 0
+        picked: dict[KeyRef, set[int]] = {}
         for ref, c in items:
-            reader = self._reader(ref)
-            names = tl40.channel_names(ref.group, ref.timeline)
-            if reader is False or not 0 <= c < len(names):
-                continue
-            keys = self._timeline_keys(anim, ref) or []
-            i = next((j for j, k in enumerate(keys) if abs(k.get("time", 0) - ref.time) < KEY_EPS), None)
-            if i is None:
-                continue
+            picked.setdefault(ref, set()).add(c)
+
+        def whole(ref: KeyRef) -> bool:
+            return picked[ref] >= set(range(len(tl40.channel_names(ref.group, ref.timeline))))
+
+        if kind == "stepped":
+            refs = [r for r in picked if self._reader(r) is not False]
+            if any(not whole(r) for r in refs):
+                raise EditorError("Stepped holds every channel of a key: select all of the key's channels "
+                                  "(or the whole key in the dopesheet)")
+            if not refs:
+                return 0
+            self._begin("Tangents", record)
+            self.set_curve(animation, refs, "stepped", record=False)
+            return sum(len(picked[r]) for r in refs)
+        # Plan every edit first, one timeline at a time (times and values are read once per timeline).
+        timelines: dict[tuple[str, str, str], list[tuple[KeyRef, int]]] = {}
+        for ref, c in items:
+            timelines.setdefault((ref.group, ref.owner, ref.timeline), []).append((ref, c))
+        edits: list[tuple[list[dict[str, Any]], Any, Any, int, int, int, tuple[float, float]]] = []
+        # (keys, reader, channel names, segment, curve channel, end: 0 out / 1 in handle, handle point)
+        for (group, owner, timeline), pairs in timelines.items():
+            ref0 = pairs[0][0]
+            reader = self._reader(ref0)
+            names = tl40.channel_names(group, timeline)
+            keys = self._timeline_keys(anim, ref0) or []
+            if reader is False or not keys or reader is None and kind not in ("linear", "flat"):
+                continue  # deform: each segment blends 0 -> 1, only linear and flat make sense
             times = [k.get("time", 0) for k in keys]
-            if reader is None:  # deform: each segment blends 0 -> 1, only linear and flat make sense
-                if kind not in ("linear", "flat"):
+            index = {round(t / KEY_EPS): j for j, t in enumerate(times)}
+            values = None if reader is None else [reader(k) for k in keys]
+            for ref, c in pairs:
+                i = index.get(round(ref.time / KEY_EPS))
+                if i is None:
+                    i = next((j for j, t in enumerate(times) if abs(t - ref.time) < KEY_EPS), None)
+                if i is None or not 0 <= c < len(names):
                     continue
-                s_in = s_out = None
-            else:
-                vals = [reader(k)[c] for k in keys]
-                s_in, s_out = cv.tangent_slopes(times, vals, i, kind)
-            for seg, end in ((i, 0), (i - 1, 1)):
-                curve = self._segment_curve(keys, reader, names, seg)
-                if curve is None:
-                    continue
-                t0, t1 = times[seg], times[seg + 1]
-                w = (t1 - t0) / 3
-                if reader is None:
-                    v_key, slope = float(end), (0.0 if kind == "flat" else 1.0 / ((t1 - t0) or 1.0))
+                if i + 1 < len(keys) and keys[i].get("curve") == "stepped" and not whole(ref):
+                    raise EditorError("The segment after this key is stepped for all its channels: select "
+                                      "all of the key's channels to give it a tangent, or make it linear first")
+                if values is None:
+                    s_in = s_out = None
                 else:
-                    v_key, slope = (reader(keys[i])[c], s_out if end == 0 else s_in)
-                if end == 0:
-                    curve[c * 4:c * 4 + 2] = [t0 + w, v_key + slope * w]
-                else:
-                    curve[c * 4 + 2:c * 4 + 4] = [t1 - w, v_key - slope * w]
-                keys[seg]["curve"] = [round(v, 5) for v in curve]
-            changed += 1
+                    s_in, s_out = cv.tangent_slopes(times, [v[c] for v in values], i, kind)
+                for seg, end in ((i, 0), (i - 1, 1)):
+                    if seg < 0 or seg + 1 >= len(keys) or end == 1 and keys[seg].get("curve") == "stepped":
+                        continue  # no segment, or the previous key's hold
+                    t0, t1 = times[seg], times[seg + 1]
+                    w = (t1 - t0) / 3
+                    if values is None:
+                        v_key, slope = float(end), (0.0 if kind == "flat" else 1.0 / ((t1 - t0) or 1.0))
+                    else:
+                        v_key, slope = values[i][c], (s_out if end == 0 else s_in)
+                    point = (t0 + w, v_key + slope * w) if end == 0 else (t1 - w, v_key - slope * w)
+                    edits.append((keys, reader, names, seg, c if values is not None else 0, end, point))
+        if not edits:
+            return 0
+        self._begin("Tangents", record)
+        changed: set[tuple[int, int, int]] = set()
+        for keys, reader, names, seg, c, end, (ht, hv) in edits:
+            curve = self._segment_curve(keys, reader, names, seg, convert_stepped=True)
+            curve[c * 4 + 2 * end:c * 4 + 2 * end + 2] = [ht, hv]
+            keys[seg]["curve"] = [round(v, 5) for v in curve]
+            changed.add((id(keys), seg + end, c))  # (timeline, key, channel)
         self.notify()
-        return changed
+        return len(changed)
 
     def set_tangents_broken(self, animation: str, items: list[tuple[KeyRef, int]], broken: bool,
                             record: bool = True) -> None:
@@ -1533,8 +1568,12 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
                 key.pop(BROKEN_FIELD, None)
             if broken or reader is None or i == 0 or i + 1 >= len(keys):
                 continue
-            out_c, in_c = keys[i].get("curve"), keys[i - 1].get("curve")
-            if not isinstance(out_c, list) or not isinstance(in_c, list):
+            if not isinstance(keys[i].get("curve"), list) and not isinstance(keys[i - 1].get("curve"), list):
+                continue  # linear (or stepped) on both sides: nothing to line up
+            # a linear side becomes a straight bezier so its handle can line up; a stepped side stays
+            out_c = self._segment_curve(keys, reader, names, i)
+            in_c = self._segment_curve(keys, reader, names, i - 1)
+            if out_c is None or in_c is None:
                 continue
             t, v = keys[i].get("time", 0), reader(key)[c]
             ox, oy = out_c[c * 4], out_c[c * 4 + 1]
@@ -1545,9 +1584,10 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
                 continue
             s = sum(slopes) / len(slopes)
             out_c, in_c = list(out_c), list(in_c)
-            out_c[c * 4 + 1] = round(v + s * (ox - t), 5)
-            in_c[c * 4 + 3] = round(v - s * (t - ix), 5)
-            keys[i]["curve"], keys[i - 1]["curve"] = out_c, in_c
+            out_c[c * 4 + 1] = v + s * (ox - t)
+            in_c[c * 4 + 3] = v - s * (t - ix)
+            keys[i]["curve"] = [round(x, 5) for x in out_c]
+            keys[i - 1]["curve"] = [round(x, 5) for x in in_c]
         self.notify()
 
     def tangents_broken(self, animation: str, ref: KeyRef, channel: int) -> bool:

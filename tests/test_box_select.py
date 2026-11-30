@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,9 +28,9 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def _window(doc):
+def _window(doc, folder: Path):
     doc.dirty = False
-    w = EditorWindow(doc, settings_store=QSettings(tempfile.mktemp(suffix=".ini"), QSettings.Format.IniFormat))
+    w = EditorWindow(doc, settings_store=QSettings(str(folder / "editor.ini"), QSettings.Format.IniFormat))
     w.resize(1300, 900)
     w.show()
     w.viewport.frame_all()
@@ -40,11 +39,11 @@ def _window(doc):
 
 
 @pytest.fixture
-def win(qapp):
+def win(qapp, tmp_path):
     doc = Document()
     doc.add_bone("root", "a", x=-150, y=0, length=60)
     doc.add_bone("root", "b", x=150, y=0, length=60)
-    w = _window(doc)
+    w = _window(doc, tmp_path)
     w.state.tool = "select"
     yield w
     w.doc.dirty = False
@@ -137,7 +136,7 @@ def test_box_selects_mesh_vertices(qapp, tmp_path):
     doc.add_slot("upper", "arm", image="arm")
     doc.set_attachment("arm", "arm", x=100, scaleX=200 / 256, scaleY=1.5)
     mesh_ops.convert_to_mesh(doc, "arm", "arm", 4, 1)
-    w = _window(doc)
+    w = _window(doc, tmp_path)
     try:
         w.state.tool = "select"
         w.state.select("slot", "arm")
@@ -152,3 +151,16 @@ def test_box_selects_mesh_vertices(qapp, tmp_path):
     finally:
         w.doc.dirty = False
         w.close()
+
+
+def test_the_box_ends_where_the_mouse_is_released(win):
+    """The last mouse move can stop short of the release point; the release point completes the box."""
+    vp = win.viewport
+    a, last, release = screen(win, 100, 60), screen(win, 140, -60), screen(win, 240, -60)
+    events = [(QMouseEvent.Type.MouseButtonPress, a, Qt.MouseButton.LeftButton),
+              (QMouseEvent.Type.MouseMove, last, Qt.MouseButton.LeftButton),
+              (QMouseEvent.Type.MouseButtonRelease, release, Qt.MouseButton.NoButton)]
+    for kind, pos, buttons in events:
+        QApplication.sendEvent(vp, QMouseEvent(kind, pos, vp.mapToGlobal(pos), Qt.MouseButton.LeftButton,
+                                               buttons, NONE))
+    assert win.state.selected_bones() == ["b"]

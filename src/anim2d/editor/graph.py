@@ -8,10 +8,10 @@ bone, slot or IK constraint. Maya-style controls:
 * Move tool (W): drag a key, or middle-drag anywhere, to move the selected keys in time and
   value. Shift+middle-drag keeps the move to time or value, whichever way you drag first.
 * Scale tool (R): drag a key, or middle-drag anywhere, to scale the selected keys around the
-  point you pressed (right/left: time, up/down: value). Shift keeps it to one direction.
+  point you pressed (right/left: time, up/down: value). Shift+middle-drag keeps it to one direction.
 * Tangents (toolbar or right-click): Auto, Spline, Clamped, Linear, Flat, Plateau, Stepped;
-  Break / Unify; Weighted (free handle length) or not (handles keep their length, only the
-  angle changes).
+  Break / Unify; Weighted (free handle length) or not (a handle keeps its time offset from the
+  key, only the angle changes).
 * Drag a bezier handle to shape the curve; double-click a curve to add a key there.
 * Alt+middle-drag (or middle-drag with nothing selected) pans, Alt+right-drag zooms, wheel zooms
   values, Ctrl+wheel zooms time, F frames the selection, A frames everything.
@@ -72,7 +72,8 @@ class GraphView(QWidget):
         self.hidden: set[tuple[KeyRef, int]] = set()
         # Channels picked in the graph; a key selected in the dopesheet (no entry here) has all its
         # channels selected.
-        self.channel_sel: set[tuple[KeyRef, int]] = set()
+        self._channel_sel: set[tuple[KeyRef, int]] = set()
+        self._sel_index: tuple[int, int, dict[KeyRef, set[int]]] | None = None  # cached per-key channels
         self.tool = "move"
         self.weighted = True  # Spine handles are free in length, so weighted is the natural default
         self._own_change = False
@@ -116,10 +117,32 @@ class GraphView(QWidget):
         return out
 
     # --- selection -------------------------------------------------------------------------
+    @property
+    def channel_sel(self) -> set[tuple[KeyRef, int]]:
+        return self._channel_sel
+
+    @channel_sel.setter
+    def channel_sel(self, pairs: set[tuple[KeyRef, int]]) -> None:
+        self._channel_sel = set(pairs)
+        self._sel_index = None
+
+    def _channels_by_key(self) -> dict[KeyRef, set[int]]:
+        """The picked channels of each key, built once per selection (painting and the gizmo ask
+        for every visible key)."""
+        sel = self._channel_sel
+        cached = self._sel_index
+        if cached is None or cached[0] != id(sel) or cached[1] != len(sel):
+            index: dict[KeyRef, set[int]] = {}
+            for r, c in sel:
+                index.setdefault(r, set()).add(c)
+            cached = self._sel_index = (id(sel), len(sel), index)
+        return cached[2]
+
     def is_selected(self, ref: KeyRef, c: int) -> bool:
         if ref not in self.sheet.selected:
             return False
-        return (ref, c) in self.channel_sel or not any(r == ref for r, _ in self.channel_sel)
+        picked = self._channels_by_key().get(ref)
+        return picked is None or c in picked  # a key with no picked channels is selected whole
 
     def selected_channels(self) -> list[tuple[KeyRef, int]]:
         """Selected (key, channel) pairs on the shown, not hidden channels."""
@@ -165,7 +188,7 @@ class GraphView(QWidget):
 
     def _sheet_selection_changed(self) -> None:
         if not self._own_change:  # picked in the dopesheet: whole keys
-            self.channel_sel.clear()
+            self.channel_sel = set()
         self.update()
 
     def select_all(self) -> None:
@@ -180,6 +203,11 @@ class GraphView(QWidget):
     def y_to_value(self, y: float) -> float:
         top, h = RULER_H + 10, max(10.0, self.height() - RULER_H - 20)
         return self.v_max - (y - top) / h * ((self.v_max - self.v_min) or 1.0)
+
+    def _time_at(self, x: float) -> float:
+        """The time at screen x, not clamped at 0 (left of time 0 is negative)."""
+        sheet = self.sheet
+        return (x - sheet.time_to_x(0)) / (sheet.fps * sheet.frame_px)
 
     def _px_per_value(self) -> float:
         return max(10.0, self.height() - RULER_H - 20) / ((self.v_max - self.v_min) or 1.0)
@@ -483,7 +511,8 @@ class GraphView(QWidget):
         if button == Qt.MouseButton.RightButton and mods & Mod.AltModifier:
             self._drag = {"zoom": True, "x": pos.x(), "y": pos.y(), "range": (self.v_min, self.v_max),
                           "frame_px": self.sheet.frame_px, "scroll": self.sheet.scroll_x,
-                          "pivot_t": self.sheet.x_to_time(pos.x()), "pivot_v": self.y_to_value(pos.y())}
+                          # not clamped at 0 (as x_to_time is): a vertical-only zoom leaves the time axis alone
+                          "pivot_t": self._time_at(pos.x()), "pivot_v": self.y_to_value(pos.y())}
             return
         if button == Qt.MouseButton.MiddleButton:
             if mods & Mod.AltModifier or not st.animation or not self.selected_channels():
@@ -511,12 +540,18 @@ class GraphView(QWidget):
             self._start_transform(pos, constrain=False, axis=axis, pivot_px=pivot)
             if self._drag:
                 self._drag["zone"] = name
+                if hit is not None:  # a key under the gizmo: a click without a drag selects just it
+                    _, c, i = hit[1]
+                    row = hit[1][0]
+                    keys = st.doc.timeline_keys(st.animation, row)
+                    if i < len(keys):
+                        self._drag["click"] = (KeyRef(row.group, row.owner, row.timeline, keys[i].get("time", 0)), c)
+                        self._drag["click_time"] = True
             self.update()
             return
-        if hit is None:  # empty space: box select
+        if hit is None:  # empty space: box select; a plain one replaces the selection on release, so
+            # the rows shown because of the selection (and their keys) stay while dragging
             self._drag = {"box": True, "x0": pos.x(), "y0": pos.y(), "x1": pos.x(), "y1": pos.y(), "mods": mods}
-            if not mods & (Mod.ShiftModifier | Mod.ControlModifier):
-                self.set_channel_selection(set())
             return
         kind, payload = hit
         row = payload[0]
@@ -553,10 +588,9 @@ class GraphView(QWidget):
             if k is not None:
                 orig[(ref, c)] = st.doc.key_channels(ref, k)[c]
         pivot = pivot_px if pivot_px is not None else pos
-        sheet = self.sheet
         self._drag = {"xf": self.tool, "x": pos.x(), "y": pos.y(), "items": items, "orig": orig,
                       # not clamped at 0: a pivot left of time 0 still scales correctly
-                      "pivot_t": (pivot.x() - sheet.time_to_x(0)) / (sheet.fps * sheet.frame_px),
+                      "pivot_t": self._time_at(pivot.x()),
                       "pivot_v": self.y_to_value(pivot.y()), "pivot_px": pivot_px,
                       "constrain": constrain, "axis": axis, "started": False, "start": None,
                       "other": set(self.sheet.selected) - {r for r, _ in items}}
@@ -666,6 +700,8 @@ class GraphView(QWidget):
         values: dict[tuple[KeyRef, int], float] = {}
         if d["xf"] == "move":
             dt = dx / (sheet.fps * sheet.frame_px)
+            # the keys move together: stop where the earliest one reaches 0 (as the dopesheet does)
+            dt = max(dt, -min(ref.time for ref, _ in d["items"]))
             dv = self.y_to_value(d["y"] + dy) - self.y_to_value(d["y"])
             for ref, c in d["items"]:
                 if dx:
@@ -681,6 +717,8 @@ class GraphView(QWidget):
             else:
                 sx, sy = 2 ** (dx / SCALE_PX), 2 ** (-dy / SCALE_PX)
             pt, pv = d["pivot_t"], d["pivot_v"]
+            if dx:
+                sx = self._clamp_time_scale(pt, sx, [ref.time for ref, _ in d["items"]])
             for ref, c in d["items"]:
                 if dx:
                     times[ref] = max(0.0, round(pt + (ref.time - pt) * sx, 4))
@@ -698,6 +736,22 @@ class GraphView(QWidget):
         self.sheet.update()
         self.update()
 
+    @staticmethod
+    def _clamp_time_scale(pivot: float, sx: float, times: list[float]) -> float:
+        """The time scale nearest sx that keeps every key at or after 0 (pivot + (t - pivot) * s >= 0),
+        so keys never pile up at 0 and replace each other; 1 if no scale can."""
+        lo, hi = 0.0, math.inf
+        for t in times:
+            if t < pivot:
+                hi = min(hi, pivot / (pivot - t))
+            elif t > pivot and pivot < 0:
+                lo = max(lo, -pivot / (t - pivot))
+            elif t == pivot and pivot < 0:
+                return 1.0
+        if lo > hi:
+            return 1.0
+        return min(max(sx, lo), hi)
+
     def _drag_handle(self, d: dict, pos: QPointF) -> None:
         st = self.state
         ref, c, end = d["handle"]
@@ -713,10 +767,10 @@ class GraphView(QWidget):
         mt, mv = self.sheet.x_to_time(pos.x()), self.y_to_value(pos.y())
         side = 1 if end == 0 else -1  # the out handle points forward in time, the in handle back
         if not self.weighted and d.get("width"):
-            off = (mt - kt) * side
-            slope = (mv - kv) / off if off > 1e-6 else math.copysign(1e6, (mv - kv) * side or 1)
-            w = d["width"]
-            mt, mv = kt + side * w, kv + side * slope * w
+            off = (mt - kt) * side  # distance from the key in time, away from it (both handles)
+            slope = (mv - kv) / off if off > 1e-6 else math.copysign(1e6, (mv - kv) or 1)
+            w = d["width"]  # value change per unit away from the key: the handle stays on the pointer's side
+            mt, mv = kt + side * w, kv + slope * w
         h = list(current)
         h[2 * end], h[2 * end + 1] = mt, mv
         if not d["started"]:
@@ -743,10 +797,23 @@ class GraphView(QWidget):
             self.update()
         if d and d.get("click") and not d.get("started"):
             self.set_channel_selection({d["click"]})
+            if d.get("click_time"):
+                self.state.set_time(d["click"][0].time)
         if d and d.get("box"):
+            d["x1"], d["y1"] = event.position().x(), event.position().y()
             rect = self._box_rect_of(d)
             if rect.width() >= DRAG_PX or rect.height() >= DRAG_PX:
                 self.set_channel_selection(self._combine(self.pairs_in_rect(rect), d["mods"]))
+            elif not d["mods"] & (Mod.ShiftModifier | Mod.ControlModifier):
+                self.set_channel_selection(set())  # a plain click in empty space clears the selection
+            self.update()
+
+    def end_drag(self) -> None:
+        """Stop a drag now (before undo or redo restores the document), so further mouse moves
+        don't re-apply its edit on top of the restored state."""
+        if self._drag is not None:
+            self._drag = None
+            self.unsetCursor()
             self.update()
 
     @staticmethod
@@ -775,7 +842,7 @@ class GraphView(QWidget):
         except EditorError as exc:
             QMessageBox.information(self, "Anim2D", str(exc))
             return
-        self.channel_sel.clear()
+        self.channel_sel = set()
         self.sheet.selected = {ref}
         self._changed_selection()
         st.set_time(ref.time)
@@ -907,7 +974,7 @@ class GraphView(QWidget):
         elif key == Qt.Key.Key_A and event.modifiers() & Mod.ControlModifier:
             self.select_all()
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            self.channel_sel.clear()
+            self.channel_sel = set()
             self.sheet.delete_selected()
         else:
             super().keyPressEvent(event)
@@ -936,18 +1003,20 @@ class GraphPanel(QWidget):
         for tool, label, tip in (("move", "Move (W)", "Drag keys, or middle-drag, to move the selected keys. "
                                                        "Shift+middle-drag keeps the move to time or value"),
                                  ("scale", "Scale (R)", "Drag keys, or middle-drag, to scale the selected keys "
-                                                        "around where you press. Shift keeps it to one direction")):
+                                                        "around where you press. Shift+middle-drag keeps it to one direction")):
             b = self._button(label, tip, lambda _=False, t=tool: graph.set_tool(t), bar)
             b.setCheckable(True)
             self.tool_buttons[tool] = b
         bar.addSpacing(10)
-        tips = {"auto": "Smooth, never overshoots the next key; first, last and peak keys are flat",
+        tips = {"auto": "Smooth, never overshoots the next key (where both keys are Auto or Plateau); "
+                        "first, last and peak keys are flat",
                 "spline": "Smooth through the keys (may overshoot)",
                 "clamped": "Spline, but flat where neighbouring keys have the same value",
                 "linear": "Straight towards each neighbouring key",
                 "flat": "Horizontal tangents: the motion eases in and out at the key",
-                "plateau": "Spline that never goes past the keyed values; peaks, first and last keys flat",
-                "stepped": "Hold the value until the next key"}
+                "plateau": "Spline that never goes past the keyed values (where both keys are Auto or Plateau); "
+                           "peaks, first and last keys flat",
+                "stepped": "Hold the value until the next key (select all of a key's channels)"}
         for label, kind in TANGENTS:
             self._button(label, tips[kind], lambda _=False, k=kind: graph.set_tangents(k), bar)
         bar.addSpacing(10)
@@ -956,7 +1025,8 @@ class GraphPanel(QWidget):
         self._button("Unify", "Unify tangents: the two handles stay in one line (lines them up now)",
                      lambda: graph.set_broken(False), bar)
         self.weighted_button = self._button("Weighted", "On: drag a handle to change its length and angle. "
-                                                        "Off: handles keep their length, only the angle changes",
+                                                        "Off: a handle keeps its time offset from the key; "
+                                                        "only its angle changes",
                                             graph.set_weighted, bar)
         self.weighted_button.setCheckable(True)
         self.weighted_button.setChecked(graph.weighted)

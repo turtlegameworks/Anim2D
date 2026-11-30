@@ -12,9 +12,10 @@ os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
-from anim2d.editor.document import KeyRef  # noqa: E402
+from anim2d.editor.document import Document, EditorError, KeyRef  # noqa: E402
+from anim2d.editor.graph import GraphView  # noqa: E402
 from anim2d.formats import curves as cv  # noqa: E402
-from test_animation_ui import ROTATE, mouse, panel, qapp, show_graph  # noqa: E402,F401
+from test_animation_ui import ROTATE, mouse, show_graph  # noqa: E402
 
 MID = Qt.MouseButton.MiddleButton
 LEFT = Qt.MouseButton.LeftButton
@@ -208,7 +209,7 @@ def test_unified_handles_turn_together_and_break(g):
     assert slope_in == pytest.approx(slope_out, rel=1e-3) and not doc.tangents_broken("wave", rot(0.5), 0)
 
 
-def test_unweighted_handle_keeps_its_length(g, panel):
+def test_unweighted_handle_keeps_its_time_offset(g, panel):
     graph, sheet, doc, at, refresh = g
     graph.select_all()
     graph.set_tangents("flat")
@@ -219,7 +220,7 @@ def test_unweighted_handle_keeps_its_length(g, panel):
     h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
     gdrag(graph, at(h[0], h[1]), at(0.4, 30))  # further out in time
     h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
-    assert h[0] == pytest.approx(0.5 / 3, abs=1e-3)  # length kept
+    assert h[0] == pytest.approx(0.5 / 3, abs=1e-3)  # time offset kept
     assert h[1] / h[0] == pytest.approx(30 / 0.4, rel=0.05)  # the angle follows the mouse
 
 
@@ -301,10 +302,9 @@ def test_delete_key_removes_picked_keys(g):
     assert 0.5 not in times and len(times) == 2
 
 
-def test_delete_in_the_graph_wins_over_the_window_shortcut(qapp):
-    """In the full window, Delete with the graph focused deletes keys, not the selected bone."""
-    import tempfile
-
+def test_delete_in_the_graph_wins_over_the_window_shortcut(qapp, tmp_path):
+    """In the full window, Delete with the Graph dock raised and the graph focused deletes keys,
+    not the selected bone (the key goes through the window, as a real key press does)."""
     from PySide6.QtCore import QSettings
 
     from anim2d.editor.document import Document
@@ -315,23 +315,237 @@ def test_delete_in_the_graph_wins_over_the_window_shortcut(qapp):
     for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
         doc.set_bone_key("wave", "arm", "rotate", t, value=v)
     doc.dirty = False
-    win = EditorWindow(doc, settings_store=QSettings(tempfile.mktemp(suffix=".ini"), QSettings.Format.IniFormat))
+    win = EditorWindow(doc, settings_store=QSettings(str(tmp_path / "editor.ini"), QSettings.Format.IniFormat))
+    try:
+        win.show()
+        win.activateWindow()
+        win.state.set_mode("animate")
+        win.state.set_animation("wave")
+        win.state.select("bone", "arm")
+        graph, sheet = win.timeline.graph, win.timeline.sheet
+        win.graph_dock.show()
+        win.graph_dock.raise_()  # the window starts with the Dopesheet tab in front
+        qapp.processEvents()
+        sheet.selected = {rot(0.5)}
+        graph.setFocus()
+        qapp.processEvents()
+        assert graph.isVisible() and graph.hasFocus()
+        QTest.keyClick(win.windowHandle(), Qt.Key.Key_Delete)  # delivered to the focused widget
+        qapp.processEvents()
+        assert doc.has_bone("arm"), "Delete in the graph must not delete the bone"
+        times = [k["time"] for k in doc.data["animations"]["wave"]["bones"]["arm"]["rotate"]]
+        assert times == [0, 1.0]
+    finally:
+        win.doc.dirty = False
+        win.close()
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+
+def _wave_doc():
+    """arm: rotate keys (0, 0), (0.5, 60), (1.0, -20); translate keys at 0 (0, 0) and 1 (10, 20)."""
+    doc = Document()
+    doc.add_bone("root", "arm", length=50)
+    doc.add_animation("wave")
+    for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
+        doc.set_bone_key("wave", "arm", "rotate", t, value=v)
+    doc.set_bone_key("wave", "arm", "translate", 0, x=0, y=0)
+    doc.set_bone_key("wave", "arm", "translate", 1.0, x=10, y=20)
+    return doc
+
+
+def tr(t):
+    return KeyRef("bones", "arm", "translate", t)
+
+
+def test_export_keeps_a_bone_named_like_the_editor_key_field():
+    doc = Document()
+    doc.add_bone("root", "a2dBroken", length=50)
+    doc.add_animation("wave")
+    for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
+        doc.set_bone_key("wave", "a2dBroken", "rotate", t, value=v)
+    doc.set_tangents_broken("wave", [(KeyRef("bones", "a2dBroken", "rotate", 0.5), 0)], True)
+    exported, _ = doc.export_data()
+    keys = exported["animations"]["wave"]["bones"]["a2dBroken"]["rotate"]
+    assert len(keys) == 3 and not any("a2dBroken" in k for k in keys)
+
+
+def test_a_tangent_command_that_changes_nothing_keeps_redo():
+    doc = _wave_doc()
+    doc.set_bone_key("wave", "arm", "rotate", 0.5, value=30)
+    doc.undo()
+    assert doc.can_redo
+    assert doc.set_tangents("wave", [(rot(0.25), 0)], "auto") == 0  # no key there
+    assert doc.can_redo
+
+
+def test_stepped_needs_every_channel_of_the_key():
+    doc = _wave_doc()
+    depth = len(doc._undo)
+    with pytest.raises(EditorError, match="every channel"):
+        doc.set_tangents("wave", [(tr(0), 0)], "stepped")  # x only: y would hold too
+    assert doc.timeline_keys("wave", tr(0))[0].get("curve") is None and len(doc._undo) == depth
+    assert doc.set_tangents("wave", [(tr(0), 0), (tr(0), 1)], "stepped") == 2
+    assert doc.timeline_keys("wave", tr(0))[0]["curve"] == "stepped"
+
+
+def test_a_tangent_type_replaces_stepped_on_the_whole_key():
+    doc = _wave_doc()
+    doc.set_tangents("wave", [(rot(0), 0)], "stepped")
+    assert doc.set_tangents("wave", [(rot(0), 0)], "flat") == 1
+    curve = doc.timeline_keys("wave", ROTATE)[0]["curve"]
+    assert isinstance(curve, list) and curve[1] == pytest.approx(0)  # flat out of the first key
+    assert curve[3] == pytest.approx(40)  # the other end still straight towards 60 (1/3 of the way back)
+    doc.set_tangents("wave", [(tr(0), 0), (tr(0), 1)], "stepped")
+    with pytest.raises(EditorError, match="stepped"):
+        doc.set_tangents("wave", [(tr(0), 0)], "flat")  # x alone can't stop y holding
+    assert doc.timeline_keys("wave", tr(0))[0]["curve"] == "stepped"
+    # the hold before a key is the previous key's: a tangent on the next key leaves it
+    assert doc.set_tangents("wave", [(tr(1.0), 0), (tr(1.0), 1)], "flat") == 0
+    assert doc.timeline_keys("wave", tr(0))[0]["curve"] == "stepped"
+
+
+def test_unify_lines_up_a_handle_with_a_linear_neighbour():
+    doc = _wave_doc()
+    doc.set_key_handles("wave", rot(0.5), 0, (0.6, 80, 0.9, 0))  # custom out handle, linear segment in
+    doc.set_tangents_broken("wave", [(rot(0.5), 0)], False)
+    keys = doc.timeline_keys("wave", ROTATE)
+    assert isinstance(keys[0]["curve"], list)
+    out = (keys[1]["curve"][1] - 60) / (keys[1]["curve"][0] - 0.5)
+    inn = (60 - keys[0]["curve"][3]) / (0.5 - keys[0]["curve"][2])
+    assert inn == pytest.approx(out, rel=1e-3)
+    doc2 = _wave_doc()  # linear on both sides: nothing to line up, the motion stays
+    doc2.set_tangents_broken("wave", [(rot(0.5), 0)], False)
+    assert doc2.timeline_keys("wave", ROTATE)[0].get("curve") is None
+
+
+def test_bulk_tangents_match_one_by_one():
+    doc_a, doc_b = _wave_doc(), _wave_doc()
+    items = [(rot(t), 0) for t in (0, 0.5, 1.0)] + [(tr(t), c) for t in (0, 1.0) for c in (0, 1)]
+    for kind in ("auto", "spline", "plateau"):
+        doc_a.set_tangents("wave", items, kind)
+        for item in items:
+            doc_b.set_tangents("wave", [item], kind)
+        assert doc_a.data == doc_b.data
+
+
+def test_channel_selection_index_follows_the_selection(g):
+    graph, sheet, doc, at, refresh = g
+    sheet.selected = {rot(0.5), rot(1.0)}
+    graph.channel_sel = {(rot(0.5), 0)}
+    assert graph.is_selected(rot(0.5), 0) and graph.is_selected(rot(1.0), 0)  # 1.0: picked whole
+    graph.channel_sel = {(rot(1.0), 0)}
+    assert graph.is_selected(rot(1.0), 0) and graph.is_selected(rot(0.5), 0)
+    graph.channel_sel = set()
+    assert graph.is_selected(rot(0.5), 0)
+
+
+def test_vertical_alt_zoom_leaves_the_time_axis(g):
+    graph, sheet, doc, at, refresh = g
+    sheet.scroll_x = 0.0
+    frame_px = sheet.frame_px
+    right = Qt.MouseButton.RightButton
+    a = QPointF(190, 200)  # NAME_W: left of time 0 (time 0 is 8 px further right)
+    gdrag(graph, a, a + QPointF(0, 60), right, Qt.KeyboardModifier.AltModifier)
+    assert sheet.scroll_x == 0.0 and sheet.frame_px == frame_px
+
+
+def test_clicking_a_key_under_the_move_gizmo_selects_just_it(g):
+    graph, sheet, doc, at, refresh = g
+    doc.set_bone_key("wave", "arm", "rotate", 0.5, value=-10)  # the middle key at the centre of the three
+    graph.fit()
+    graph.set_channel_selection({(rot(0), 0), (rot(0.5), 0), (rot(1.0), 0)})
+    refresh()
+    assert _zone(graph, "center") == at(0.5, -10)
+    click(graph, at(0.5, -10))
+    assert set(graph.selected_channels()) == {(rot(0.5), 0)}
+    assert graph.state.time == pytest.approx(0.5)
+
+
+def test_a_box_keeps_the_rows_it_starts_from(g):
+    graph, sheet, doc, at, refresh = g
+    graph.state.select(None)  # rows come from the dopesheet selection only
+    sheet.selected = {rot(0.5)}
+    sheet.selection_changed.emit()
+    refresh()
+    assert graph.rows()
+    a, b = at(0.9, -10), at(1.1, -30)
+    mouse(graph, "press", a, LEFT, NONE)
+    refresh()  # a repaint before the drag: the rows (and their keys) must still be there
+    for i in range(1, 5):
+        mouse(graph, "move", a + (b - a) * (i / 4), LEFT, NONE)
+        refresh()
+    mouse(graph, "release", b, LEFT, NONE)
+    assert set(graph.selected_channels()) == {(rot(1.0), 0)}
+
+
+def test_moving_keys_together_stops_at_zero(g):
+    graph, sheet, doc, at, refresh = g
+    graph.set_channel_selection({(rot(0.5), 0), (rot(1.0), 0)})
+    refresh()
+    px = sheet.fps * sheet.frame_px
+    gdrag(graph, at(0.75, 10), at(0.75, 10) - QPointF(1.2 * px, 0), MID)  # 1.2 s left: stops after 0.5 s
+    keys = doc.timeline_keys("wave", ROTATE)
+    assert [k["time"] for k in keys] == [0, pytest.approx(0.5)]  # the moved keys keep their spacing
+    assert [k["value"] for k in keys] == [60, -20]
+
+
+def test_time_scale_never_pushes_keys_before_zero():
+    clamp = GraphView._clamp_time_scale
+    assert clamp(0.5, 3.0, [0.25, 1.0]) == pytest.approx(2.0)  # 0.25 would go to -0.25: stop at 0
+    assert clamp(0.5, 1.5, [0.25, 1.0]) == pytest.approx(1.5)
+    assert clamp(-0.5, 0.1, [0.5, 1.0]) == pytest.approx(0.5)  # pivot before 0: 0.5 reaches 0 at 0.5
+    assert clamp(0.0, 4.0, [0.0, 1.0]) == pytest.approx(4.0)
+
+
+def test_unweighted_in_handle_stays_on_the_pointers_side(g):
+    graph, sheet, doc, at, refresh = g
+    graph.select_all()
+    graph.set_tangents("flat")
+    graph.set_weighted(False)
+    graph.set_broken(True)
+    graph.set_channel_selection({(rot(0.5), 0)})
+    refresh()
+    h = doc.timeline_keys("wave", ROTATE)[0]["curve"]  # the in handle of the key at 0.5: (h[2], h[3])
+    gdrag(graph, at(h[2], h[3]), at(0.3, 80))  # left of and above the key
+    h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
+    assert h[2] == pytest.approx(0.5 - 0.5 / 3, abs=1e-3)  # time offset kept
+    assert h[3] > 60  # above the key, like the pointer
+
+
+def test_undo_during_a_graph_drag_ends_the_drag(qapp, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from anim2d.editor.main_window import EditorWindow
+    doc = _wave_doc()
+    doc.dirty = False
+    win = EditorWindow(doc, settings_store=QSettings(str(tmp_path / "editor.ini"), QSettings.Format.IniFormat))
     try:
         win.show()
         win.state.set_mode("animate")
         win.state.set_animation("wave")
         win.state.select("bone", "arm")
         graph, sheet = win.timeline.graph, win.timeline.sheet
-        sheet.selected = {rot(0.5)}
-        graph.show()
-        graph.activateWindow()
-        graph.setFocus()
+        win.graph_dock.raise_()
+        graph.resize(900, 430)
+        graph.hidden = {(r, c) for r in graph.rows() if r.timeline == "translate" for c in (0, 1)}
+        graph.set_channel_selection({(rot(0.5), 0)})
+        graph.fit()
+        graph.repaint()
         qapp.processEvents()
-        QTest.keyClick(graph, Qt.Key.Key_Delete)
-        qapp.processEvents()
-        assert doc.has_bone("arm"), "Delete in the graph must not delete the bone"
-        times = [k["time"] for k in doc.data["animations"]["wave"]["bones"]["arm"]["rotate"]]
-        assert times == [0, 1.0]
+        a = QPointF(sheet.time_to_x(0.75), graph.value_to_y(10))
+        px = sheet.fps * sheet.frame_px
+        mouse(graph, "press", a, MID, NONE)
+        mouse(graph, "move", a + QPointF(0.2 * px, 0), MID, NONE)
+        assert [k["time"] for k in doc.timeline_keys("wave", ROTATE)][1] == pytest.approx(0.7)
+        win.doc_undo()  # Ctrl+Z with the button still held
+        mouse(graph, "move", a + QPointF(0.3 * px, 0), MID, NONE)
+        mouse(graph, "release", a + QPointF(0.3 * px, 0), MID, NONE)
+        assert [k["time"] for k in doc.timeline_keys("wave", ROTATE)] == [0, 0.5, 1.0]
+        assert doc.can_redo
+        win.doc_redo()
+        assert [k["time"] for k in doc.timeline_keys("wave", ROTATE)][1] == pytest.approx(0.7)
     finally:
         win.doc.dirty = False
         win.close()

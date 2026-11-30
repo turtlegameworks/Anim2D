@@ -59,6 +59,39 @@ def preset_dir(tmp_path, library):
     return target, _edit
 
 
+# --- Qt fixtures shared by the animation editor tests (dopesheet and graph editor) ----------------
+@pytest.fixture(scope="module")
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def panel(qapp):
+    """A dopesheet/graph panel on a two-bone rig whose "wave" animation keys arm's rotate (0, 0.5,
+    1 s) and translate (0.5 s)."""
+    from anim2d.editor.document import Document
+    from anim2d.editor.state import EditorState
+    from anim2d.editor.timeline import TimelinePanel
+    doc = Document()
+    doc.add_bone("root", "arm", length=50)
+    doc.add_bone("root", "leg", length=50)
+    doc.add_animation("wave")
+    for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
+        doc.set_bone_key("wave", "arm", "rotate", t, value=v)
+    doc.set_bone_key("wave", "arm", "translate", 0.5, x=10, y=5)
+    state = EditorState(doc)
+    state.set_mode("animate")
+    p = TimelinePanel(state)
+    p.resize(900, 300)
+    p.show()
+    p.sheet.resize(900, 300)
+    p.sheet.show()
+    qapp.processEvents()
+    return p
+
+
 # On GitHub's Windows Server runners Qt crashes while the interpreter shuts down, after every test has
 # finished, which turns a green run red. On CI, exit with pytest's own status before that teardown.
 def pytest_sessionfinish(session, exitstatus):

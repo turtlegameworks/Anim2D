@@ -153,11 +153,11 @@ shape is selected, the box selects its vertices instead.
   |---|---|
   | Select keys | Click a key, or drag a box in empty space. **Shift** toggles, **Ctrl** removes, **Ctrl+Shift** adds. **Ctrl+A** selects all. A plain click in empty space clears the selection |
   | Move keys (**W**, Move tool) | Drag a key, or middle-drag anywhere, to move the selected keys in time and value. **Shift+middle-drag** keeps the move to time or to value, whichever way you drag first. Times snap to frames |
-  | Scale keys (**R**, Scale tool) | Drag a key, or middle-drag anywhere: the selected keys scale around the point you pressed. Right or left scales time, up or down scales values; 150 px doubles or halves. **Shift** keeps it to one direction |
+  | Scale keys (**R**, Scale tool) | Drag a key, or middle-drag anywhere: the selected keys scale around the point you pressed. Right or left scales time, up or down scales values; 150 px doubles or halves. **Shift+middle-drag** keeps it to one direction (Shift+click on a key toggles it instead) |
   | Gizmo | Selected keys show the tool's gizmo. **Move**: drag the yellow square to move freely, the red arrow for time only, the green arrow for value only. **Scale**: a box around the keys. Drag a corner to scale both ways, or an edge handle to scale time (left/right) or values (top/bottom); the opposite side stays put. One key has nothing to scale, so it gets no scale box |
   | Tangents | Toolbar or right-click: **Auto**, **Spline**, **Clamped**, **Linear**, **Flat**, **Plateau**, **Stepped** (see below) |
   | Break / Unify | **Break**: the key's two handles move on their own. **Unify**: they stay in one line, and the button lines them up now |
-  | Weighted | On: dragging a handle changes its length and angle. Off: the handle keeps its length and only its angle changes |
+  | Weighted | On: dragging a handle changes its length and angle. Off: the handle keeps its time offset from the key and only its angle changes, so a steeper handle is longer on screen |
   | View | **F** frames the selected keys, **A** frames everything. Alt+middle-drag pans (a middle-drag with nothing selected also pans). Alt+right-drag zooms. Wheel zooms values, Ctrl+wheel zooms time |
 
 * Selection is per key and channel. For example, you can select translate x without y. Keys
@@ -165,12 +165,17 @@ shape is selected, the box selects its vertices instead.
   whole key, because a Spine key holds every channel.
 * Tangent types:
   * **Auto**: smooth, and never overshoots a neighbouring key. First, last and peak keys are flat.
+    The guarantee holds for a segment whose two keys both have Auto or Plateau tangents: setting
+    one key leaves the neighbouring keys' handles as they were.
   * **Spline**: smooth through the neighbouring keys, so it can overshoot.
   * **Clamped**: like Spline, but flat where a neighbouring key has the same value.
   * **Linear**: straight towards each neighbouring key.
   * **Flat**: horizontal, so the motion eases in and out at the key.
-  * **Plateau**: like Spline, but never goes past the keyed values. Peaks, first and last keys are flat.
-  * **Stepped**: holds the value until the next key.
+  * **Plateau**: like Spline, but never goes past the keyed values (on segments whose two keys both
+    have Auto or Plateau tangents). Peaks, first and last keys are flat.
+  * **Stepped**: holds the value until the next key. A Spine key holds all its channels or none,
+    so Stepped needs all of a key's channels selected. Another type replaces a key's Stepped
+    the same way; the hold before a key belongs to the previous key and stays.
 * Spine stores no tangent type, so the type is turned into the bezier handles on both sides of
   the key (each 1/3 of its segment long). The key does not remember its type: after moving keys,
   apply the type again if you want it recalculated. Break/Unify is kept in the project and

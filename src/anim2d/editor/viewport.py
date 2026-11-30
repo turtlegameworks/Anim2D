@@ -1289,6 +1289,8 @@ class Viewport(QWidget):
                 self._drag = None
                 self.state.doc.notify()
                 return
+            if self._drag and self._drag.get("op") == "marquee":
+                self._drag["now"] = event.position()  # the box ends where the mouse is let go
             self.end_drag()
 
     # --- reference footage -------------------------------------------------------------------
