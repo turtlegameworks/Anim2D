@@ -699,13 +699,15 @@ class GraphView(QWidget):
         times: dict[KeyRef, float] = {}
         values: dict[tuple[KeyRef, int], float] = {}
         if d["xf"] == "move":
-            dt = dx / (sheet.fps * sheet.frame_px)
-            # the keys move together: stop where the earliest one reaches 0 (as the dopesheet does)
+            # As in the dopesheet, the shift is snapped to whole frames (not each key), so the keys
+            # keep their spacing and off-frame keys never land on one frame; it stops where the
+            # earliest key reaches 0.
+            dt = sheet.snap(dx / (sheet.fps * sheet.frame_px))
             dt = max(dt, -min(ref.time for ref, _ in d["items"]))
             dv = self.y_to_value(d["y"] + dy) - self.y_to_value(d["y"])
             for ref, c in d["items"]:
                 if dx:
-                    times[ref] = sheet.snap(ref.time + dt)
+                    times[ref] = round(ref.time + dt, 4)
                 if (ref, c) in d["orig"] and dy:
                     values[(ref, c)] = d["orig"][(ref, c)] + dv
         else:

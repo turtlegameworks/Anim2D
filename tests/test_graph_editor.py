@@ -491,6 +491,28 @@ def test_moving_keys_together_stops_at_zero(g):
     assert [k["value"] for k in keys] == [60, -20]
 
 
+def test_off_frame_keys_move_together_without_merging(g):
+    """Keys between frames (0.10 s and 0.11 s at 30 fps) move by one snapped shift: they keep
+    their spacing instead of each snapping to the same frame, even when stopped at 0."""
+    graph, sheet, doc, at, refresh = g
+    for t, v in ((0.1, 10), (0.11, 12)):
+        doc.set_bone_key("wave", "arm", "rotate", t, value=v)
+    doc.delete_keys("wave", [rot(0)])
+    graph.set_channel_selection({(rot(0.1), 0), (rot(0.11), 0)})
+    refresh()
+    px = sheet.fps * sheet.frame_px
+    start = at(0.3, 30)
+    gdrag(graph, start, start + QPointF(2.2 / sheet.fps * px, 0), MID)  # 2.2 frames right: shifted 2 frames
+    times = [k["time"] for k in doc.timeline_keys("wave", ROTATE)]
+    assert times[:2] == [pytest.approx(0.1 + 2 / sheet.fps, abs=1e-4), pytest.approx(0.11 + 2 / sheet.fps, abs=1e-4)]
+    doc.undo()
+    graph.set_channel_selection({(rot(0.1), 0), (rot(0.11), 0)})
+    refresh()
+    gdrag(graph, start, start - QPointF(0.3 * px, 0), MID)  # past 0: the earliest stops at 0
+    times = [k["time"] for k in doc.timeline_keys("wave", ROTATE)]
+    assert times[:2] == [0, pytest.approx(0.01, abs=1e-4)]
+
+
 def test_time_scale_never_pushes_keys_before_zero():
     clamp = GraphView._clamp_time_scale
     assert clamp(0.5, 3.0, [0.25, 1.0]) == pytest.approx(2.0)  # 0.25 would go to -0.25: stop at 0
