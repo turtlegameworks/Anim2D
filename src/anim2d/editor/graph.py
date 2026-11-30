@@ -588,7 +588,7 @@ class GraphView(QWidget):
             if k is not None:
                 orig[(ref, c)] = st.doc.key_channels(ref, k)[c]
         pivot = pivot_px if pivot_px is not None else pos
-        self._drag = {"xf": self.tool, "x": pos.x(), "y": pos.y(), "items": items, "orig": orig,
+        self._drag = {"xf": self.tool, "doc": st.doc, "x": pos.x(), "y": pos.y(), "items": items, "orig": orig,
                       # not clamped at 0: a pivot left of time 0 still scales correctly
                       "pivot_t": self._time_at(pivot.x()),
                       "pivot_v": self.y_to_value(pivot.y()), "pivot_px": pivot_px,
@@ -603,7 +603,7 @@ class GraphView(QWidget):
         keys = st.doc.timeline_keys(st.animation, row)
         ref = KeyRef(row.group, row.owner, row.timeline, keys[seg].get("time", 0))
         ch = c if row.group != "deform" else 0
-        drag = {"handle": (ref, c, end), "started": False, "mirror": None}
+        drag = {"handle": (ref, c, end), "doc": st.doc, "started": False, "mirror": None}
         owner = seg + end  # the key the handle belongs to
         other_seg, other_end = (seg - 1, 1) if end == 0 else (seg + 1, 0)
         h = cv.channel_handles(keys[seg].get("curve"), ch)
@@ -644,6 +644,9 @@ class GraphView(QWidget):
                 self.unsetCursor()
             return
         st = self.state
+        if "doc" in d and d["doc"] is not st.doc:  # another skeleton was opened mid-drag: drop it,
+            self._drag = None  # never restore the old skeleton's snapshot into the new one
+            return
         if d.get("pan"):
             self.sheet.scroll_x = max(0.0, d["scroll"] - (pos.x() - d["x"]))
             lo, hi = d["range"]
@@ -783,6 +786,10 @@ class GraphView(QWidget):
             mt, mv = kt + side * w, kv + slope * w
         h = list(current)
         h[2 * end], h[2 * end + 1] = mt, mv
+        t0, t1 = keys[i].get("time", 0), keys[i + 1].get("time", 0)
+        h[0], h[2] = min(max(h[0], t0), t1), min(max(h[2], t0), t1)  # as set_key_handles clamps them
+        if not d["started"] and [round(v, 5) for v in h] == [round(v, 5) for v in current]:
+            return  # nothing changes yet: no undo step, redo kept
         if not d["started"]:
             st.doc.checkpoint("Edit curve")
             d["started"] = True
@@ -803,6 +810,8 @@ class GraphView(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         d, self._drag = self._drag, None
+        if d and d.get("doc") is not None and d["doc"] is not self.state.doc:
+            d = None  # another skeleton was opened mid-drag: nothing to finish
         if d and ("xf" in d or "handle" in d and d.get("started")):
             try:  # the edit ends where the mouse is let go, not at the last move event
                 if "xf" in d:

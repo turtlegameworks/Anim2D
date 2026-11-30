@@ -615,3 +615,57 @@ def test_delete_during_a_drag_ends_it(g):
     mouse(graph, "move", a + QPointF(0.3 * px, 0), MID, NONE)  # and stays gone
     mouse(graph, "release", a + QPointF(0.3 * px, 0), MID, NONE)
     assert [k["time"] for k in doc.timeline_keys("wave", ROTATE)] == [0, 1.0]
+
+
+def test_opening_another_skeleton_mid_drag_drops_the_drag(qapp, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from anim2d.editor.main_window import EditorWindow
+    doc = _wave_doc()
+    doc.dirty = False
+    win = EditorWindow(doc, settings_store=QSettings(str(tmp_path / "editor.ini"), QSettings.Format.IniFormat))
+    try:
+        win.show()
+        win.state.set_mode("animate")
+        win.state.set_animation("wave")
+        win.state.select("bone", "arm")
+        graph, sheet = win.timeline.graph, win.timeline.sheet
+        graph.resize(900, 430)
+        graph.hidden = {(r, c) for r in graph.rows() if r.timeline == "translate" for c in (0, 1)}
+        graph.set_channel_selection({(rot(0.5), 0)})
+        graph.fit()
+        graph.repaint()
+        qapp.processEvents()
+        a = QPointF(sheet.time_to_x(0.75), graph.value_to_y(10))
+        px = sheet.fps * sheet.frame_px
+        mouse(graph, "press", a, MID, NONE)
+        mouse(graph, "move", a + QPointF(0.2 * px, 0), MID, NONE)
+        other = Document()
+        other.add_bone("root", "leg", length=40)
+        other.add_animation("walk")
+        other.dirty = False
+        win.set_document(other)  # e.g. File > Open with the button still held
+        before = other.data
+        mouse(graph, "move", a + QPointF(0.3 * px, 0), MID, NONE)
+        mouse(graph, "release", a + QPointF(0.3 * px, 0), MID, NONE)
+        assert win.doc.data is before and win.doc.has_bone("leg") and not win.doc.has_bone("arm")
+    finally:
+        win.doc.dirty = False
+        doc.dirty = False
+        win.close()
+
+
+def test_a_handle_drag_that_changes_nothing_records_no_undo(g):
+    graph, sheet, doc, at, refresh = g
+    graph.select_all()
+    graph.set_tangents("flat")
+    doc.set_bone_key("wave", "arm", "rotate", 1.0, value=-25)
+    doc.undo()
+    assert doc.can_redo
+    graph.set_channel_selection({(rot(0), 0)})
+    refresh()
+    doc.set_key_handles("wave", rot(0), 0, (0.5, 0, 0.5 - 0.5 / 3, 60), record=False)  # out handle at the edge
+    refresh()
+    h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
+    gdrag(graph, at(h[0], h[1]), at(h[0], h[1]) + QPointF(40, 0))  # further right: clamped, no change
+    assert doc.can_redo and doc.timeline_keys("wave", ROTATE)[0]["curve"] == h

@@ -630,6 +630,7 @@ class EditorWindow(QMainWindow):
         self.store.setValue("last_dir", str(Path(path).parent))
 
     def set_document(self, doc: Document) -> None:
+        self.timeline.graph.end_drag()  # a graph drag must not carry the old skeleton into the new one
         self.state.set_document(doc)
         self.preview.set_document(doc)
         self._doc_changed()
