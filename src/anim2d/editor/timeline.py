@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMenu,
                                QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from .document import EditorError, KeyRef
-from .graph import GraphView
+from .graph import GraphPanel, GraphView
 from .state import EditorState
 
 NAME_W = 190
@@ -235,10 +235,21 @@ class Dopesheet(QWidget):
             self.selection_changed.emit()
         self.update()
 
+    def zoom_time(self, factor: float, anchor_x: float) -> None:
+        """Stretch (factor > 1) or squash the time axis, keeping the time under anchor_x in place."""
+        anchor_x = max(float(NAME_W), anchor_x)
+        t = (anchor_x - NAME_W - 8 + self.scroll_x) / (self.fps * self.frame_px)
+        self.frame_px = max(2.0, min(80.0, self.frame_px * factor))
+        self.scroll_x = max(0.0, t * self.fps * self.frame_px - (anchor_x - NAME_W - 8))
+
     def wheelEvent(self, event) -> None:
+        delta = event.angleDelta().y() or event.angleDelta().x()  # some mice report x while a modifier is held
+        if not delta:
+            return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
-            self.frame_px = max(2.0, min(80.0, self.frame_px * factor))
+            # Ctrl + wheel stretches (up) or squashes (down) time around the cursor, like Maya
+            self.zoom_time(1.2 ** (delta / 120), event.position().x())
+            event.accept()
         else:
             self.scroll_y = max(0, self.scroll_y - event.angleDelta().y() // 4)
         self.update()
@@ -309,6 +320,7 @@ class TimelinePanel(QWidget):
         self.state = state
         self.sheet = Dopesheet(state)
         self.graph = GraphView(state, self.sheet)
+        self.graph_panel = GraphPanel(self.graph)  # the graph with its toolbar (the Graph window)
         self.sheet.selection_changed.connect(self.graph.update)  # the window shows the sheet and graph in docks
         self.setup_button = QPushButton("Setup")
         self.animate_button = QPushButton("Animate")

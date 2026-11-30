@@ -46,6 +46,7 @@ STAMP_40 = spine40.STAMP_40  # the editor works in the Spine 4.0 layout
 RUNTIME_STAMP = "3.8.99"  # official 3.8 runtimes reject data stamped exactly 3.8.75
 EDITOR_STAMP = "3.8.75"
 KEY_EPS = 1e-4
+BROKEN_FIELD = "a2dBroken"  # editor-only key field: channels whose tangents are broken (removed on export)
 UNDO_LIMIT = 300
 NAME_RE = re.compile(r"^[^\s/\\][^/\\]{0,63}$")
 BONE_TIMELINE_FIELDS = {"rotate": ("value",), "translate": ("x", "y"), "scale": ("x", "y"), "shear": ("x", "y"),
@@ -70,6 +71,20 @@ class KeyRef:
     owner: str  # bone, slot or constraint name; "slot\nattachment" for deform ("" for events/drawOrder)
     timeline: str  # "rotate", "translate", "color", "attachment", "events", "drawOrder", ...
     time: float
+
+
+def _strip_editor_key_fields(node: Any) -> None:
+    """Remove the editor's own key fields (BROKEN_FIELD) from an exported animation. Keys are the
+    items of timeline lists; dicts above them map user-chosen names (bones, slots, skins) to
+    timelines, so a bone named like the field is left alone."""
+    if isinstance(node, dict):
+        for v in node.values():
+            _strip_editor_key_fields(v)
+    elif isinstance(node, list):
+        for v in node:
+            if isinstance(v, dict):
+                v.pop(BROKEN_FIELD, None)
+            _strip_editor_key_fields(v)
 
 
 def new_skeleton(fps: float = 30) -> dict[str, Any]:
@@ -135,6 +150,9 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         self.dirty = False
         self._undo: list[tuple[str, str]] = []
         self._redo: list[tuple[str, str]] = []
+        # Counts recorded edits, undo/redo and skeleton switches: an interactive drag that re-applies
+        # its edit from a snapshot stops when someone else has changed the document meanwhile.
+        self.revision = 0
         self.listeners: list[Callable[[], None]] = []
         # Weights view memory (this session only, not saved): bones bound with no weight yet, and
         # the bone setup transforms at the last Bind, for Update Bindings. Keyed (skin, slot, mesh).
@@ -179,6 +197,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         return json.dumps(self.data, separators=(",", ":"))
 
     def checkpoint(self, label: str) -> None:
+        self.revision += 1
         self._undo.append((label, self._snapshot()))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
@@ -210,6 +229,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         if not self._undo:
             return False
         label, snap = self._undo.pop()
+        self.revision += 1
         self._redo.append((label, self._snapshot()))
         self.data = json.loads(snap)
         self.dirty = True
@@ -220,6 +240,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         if not self._redo:
             return False
         label, snap = self._redo.pop()
+        self.revision += 1
         self._undo.append((label, self._snapshot()))
         self.data = json.loads(snap)
         self.dirty = True
@@ -269,6 +290,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         data, undo, redo = self.other_skeletons.pop(name)
         self.other_skeletons[self.skeleton_name] = (self.data, self._undo, self._redo)
         self.skeleton_name, self.data, self._undo, self._redo = name, data, undo, redo
+        self.revision += 1
         self.extra_bound_bones, self.bind_poses = {}, {}
         self._normalize()
         self.notify()
@@ -1387,6 +1409,214 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         key["curve"] = [round(v, 5) for v in curve]
         self.notify()
 
+    def state_snapshot(self) -> str:
+        """The whole skeleton as text, for an interactive drag that re-applies its edit to the state
+        it started from on every mouse move (load it back with restore_snapshot)."""
+        return self._snapshot()
+
+    def restore_snapshot(self, snap: str) -> None:
+        """Put back a state_snapshot without recording undo or notifying."""
+        self.data = json.loads(snap)
+
+    def transform_keys(self, animation: str, times: dict[KeyRef, float],
+                       values: dict[tuple[KeyRef, int], float], record: bool = True) -> dict[KeyRef, KeyRef]:
+        """Move keys in time and change channel values in one step (graph editor move and scale).
+        times: new time per key; values: new value per (key, channel). The curves around changed
+        keys keep their shape, a key moved onto another key replaces it. Returns old ref -> new ref."""
+        anim = self.animation(animation)
+        refs = list({*times, *(r for r, _ in values)})
+        self._begin("Move keys", record)
+        snaps = self._snapshots(anim, refs)
+        for (ref, c), value in values.items():
+            if ref.group == "deform" or self._reader(ref) is False:
+                continue
+            for k in self._match(self._timeline_keys(anim, ref) or [], ref):
+                if 0 <= c < len(tl40.channel_names(ref.group, ref.timeline)):
+                    tl40.write_channel(ref.group, ref.timeline, k, c, value)
+        moving = []
+        for ref, new_time in times.items():
+            keys = self._timeline_keys(anim, ref)
+            if keys and abs(new_time - ref.time) >= KEY_EPS:
+                moving += [(ref, keys, k, _r(max(0.0, new_time))) for k in self._match(keys, ref)]
+        for _, keys, k, _ in moving:
+            keys.remove(k)
+        out = {ref: ref for ref in refs}
+        for ref, keys, k, new_time in moving:
+            if ref.group != "events":
+                keys[:] = [o for o in keys if abs(o.get("time", 0) - new_time) >= KEY_EPS]
+            k["time"] = new_time
+            keys.append(k)
+            keys.sort(key=lambda key: key.get("time", 0))
+            out[ref] = KeyRef(ref.group, ref.owner, ref.timeline, new_time)
+        for keys, reader, snap in snaps:
+            tl40.restore(keys, reader, snap)
+        self.notify()
+        return out
+
+    def _segment_curve(self, keys: list[dict[str, Any]], reader, names, i: int,
+                       convert_stepped: bool = False) -> list[float] | None:
+        """Segment i's handles as a list (a linear segment, or with convert_stepped a stepped one,
+        becomes a straight bezier); None for the last key or a stepped segment."""
+        if i < 0 or i + 1 >= len(keys) or keys[i].get("curve") == "stepped" and not convert_stepped:
+            return None
+        curve = keys[i].get("curve")
+        if isinstance(curve, list) and len(curve) >= 4 * len(names):
+            return list(curve)
+        t0, t1 = keys[i].get("time", 0), keys[i + 1].get("time", 0)
+        v0s, v1s = ([0.0], [1.0]) if reader is None else (reader(keys[i]), reader(keys[i + 1]))
+        out: list[float] = []
+        for c in range(len(names)):
+            dv = v1s[c] - v0s[c]
+            out += [t0 + (t1 - t0) / 3, v0s[c] + dv / 3, t0 + (t1 - t0) * 2 / 3, v0s[c] + dv * 2 / 3]
+        return out
+
+    def set_tangents(self, animation: str, items: list[tuple[KeyRef, int]], kind: str, record: bool = True) -> int:
+        """Maya-style tangent type for channels of keys: auto, spline, clamped, linear, flat, plateau
+        (baked into the bezier handles on both sides of the key, each 1/3 of its segment long) or
+        stepped (the segment after the key holds). Returns how many key channels changed.
+
+        A Spine key's segment is stepped for all its channels or none, so Stepped, and replacing a
+        stepped segment after a key, need every channel of that key selected. A stepped segment
+        before the key is the previous key's hold and stays. Nothing is recorded when nothing changes."""
+        if kind != "stepped" and kind not in cv.TANGENT_TYPES:
+            raise EditorError(f"Unknown tangent type: {kind}")
+        anim = self.animation(animation)
+        picked: dict[KeyRef, set[int]] = {}
+        for ref, c in items:
+            picked.setdefault(ref, set()).add(c)
+
+        def whole(ref: KeyRef) -> bool:
+            return picked[ref] >= set(range(len(tl40.channel_names(ref.group, ref.timeline))))
+
+        if kind == "stepped":
+            refs = [r for r in picked if self._reader(r) is not False]
+            if any(not whole(r) for r in refs):
+                raise EditorError("Stepped holds every channel of a key: select all of the key's channels "
+                                  "(or the whole key in the dopesheet)")
+            if not refs:
+                return 0
+            self._begin("Tangents", record)
+            self.set_curve(animation, refs, "stepped", record=False)
+            return sum(len(picked[r]) for r in refs)
+        # Plan every edit first, one timeline at a time (times and values are read once per timeline).
+        timelines: dict[tuple[str, str, str], list[tuple[KeyRef, int]]] = {}
+        for ref, c in items:
+            timelines.setdefault((ref.group, ref.owner, ref.timeline), []).append((ref, c))
+        edits: list[tuple[list[dict[str, Any]], Any, Any, int, int, int, tuple[float, float]]] = []
+        # (keys, reader, channel names, segment, curve channel, end: 0 out / 1 in handle, handle point)
+        for (group, owner, timeline), pairs in timelines.items():
+            ref0 = pairs[0][0]
+            reader = self._reader(ref0)
+            names = tl40.channel_names(group, timeline)
+            keys = self._timeline_keys(anim, ref0) or []
+            if reader is False or not keys or reader is None and kind not in ("linear", "flat"):
+                continue  # deform: each segment blends 0 -> 1, only linear and flat make sense
+            times = [k.get("time", 0) for k in keys]
+            index = {round(t / KEY_EPS): j for j, t in enumerate(times)}
+            values = None if reader is None else [reader(k) for k in keys]
+            columns: dict[int, list[float]] = {}  # each channel's values, built once per timeline
+
+            def at(ref: KeyRef) -> int | None:
+                i = index.get(round(ref.time / KEY_EPS))
+                if i is None:
+                    i = next((j for j, t in enumerate(times) if abs(t - ref.time) < KEY_EPS), None)
+                return i
+
+            # stepped segments this command turns into curves: those after a fully selected key
+            converting = set()
+            for r in picked:
+                j = at(r) if (r.group, r.owner, r.timeline) == (group, owner, timeline) else None
+                if j is not None and j + 1 < len(keys) and keys[j].get("curve") == "stepped" and whole(r):
+                    converting.add(j)
+            for ref, c in pairs:
+                i = at(ref)
+                if i is None or not 0 <= c < len(names):
+                    continue
+                if i + 1 < len(keys) and keys[i].get("curve") == "stepped" and not whole(ref):
+                    raise EditorError("The segment after this key is stepped for all its channels: select "
+                                      "all of the key's channels to give it a tangent, or make it linear first")
+                if values is None:
+                    s_in = s_out = None
+                else:
+                    if c not in columns:
+                        columns[c] = [v[c] for v in values]
+                    s_in, s_out = cv.tangent_slopes(times, columns[c], i, kind)
+                for seg, end in ((i, 0), (i - 1, 1)):
+                    if seg < 0 or seg + 1 >= len(keys) or (end == 1 and keys[seg].get("curve") == "stepped"
+                                                          and seg not in converting):
+                        continue  # no segment, or the previous key's hold (unless this command replaces it)
+                    t0, t1 = times[seg], times[seg + 1]
+                    w = (t1 - t0) / 3
+                    if values is None:
+                        v_key, slope = float(end), (0.0 if kind == "flat" else 1.0 / ((t1 - t0) or 1.0))
+                    else:
+                        v_key, slope = values[i][c], (s_out if end == 0 else s_in)
+                    point = (t0 + w, v_key + slope * w) if end == 0 else (t1 - w, v_key - slope * w)
+                    edits.append((keys, reader, names, seg, c if values is not None else 0, end, point))
+        if not edits:
+            return 0
+        self._begin("Tangents", record)
+        changed: set[tuple[int, int, int]] = set()
+        for keys, reader, names, seg, c, end, (ht, hv) in edits:
+            curve = self._segment_curve(keys, reader, names, seg, convert_stepped=True)
+            curve[c * 4 + 2 * end:c * 4 + 2 * end + 2] = [ht, hv]
+            keys[seg]["curve"] = [round(v, 5) for v in curve]
+            changed.add((id(keys), seg + end, c))  # (timeline, key, channel)
+        self.notify()
+        return len(changed)
+
+    def set_tangents_broken(self, animation: str, items: list[tuple[KeyRef, int]], broken: bool,
+                            record: bool = True) -> None:
+        """Break (handles move on their own) or unify (the two handles stay in one line, as Maya's
+        default) the tangents of key channels. Unify lines the handles up on their average slope.
+        Which channels are broken is editor data (the key's "a2dBroken"), removed on export."""
+        anim = self.animation(animation)
+        self._begin("Break tangents" if broken else "Unify tangents", record)
+        for ref, c in items:
+            reader = self._reader(ref)
+            names = tl40.channel_names(ref.group, ref.timeline)
+            if reader is False or not 0 <= c < len(names):
+                continue
+            keys = self._timeline_keys(anim, ref) or []
+            i = next((j for j, k in enumerate(keys) if abs(k.get("time", 0) - ref.time) < KEY_EPS), None)
+            if i is None:
+                continue
+            key = keys[i]
+            flags = set(key.get(BROKEN_FIELD, []))
+            flags = flags | {c} if broken else flags - {c}
+            if flags:
+                key[BROKEN_FIELD] = sorted(flags)
+            else:
+                key.pop(BROKEN_FIELD, None)
+            if broken or reader is None or i == 0 or i + 1 >= len(keys):
+                continue
+            if not isinstance(keys[i].get("curve"), list) and not isinstance(keys[i - 1].get("curve"), list):
+                continue  # linear (or stepped) on both sides: nothing to line up
+            # a linear side becomes a straight bezier so its handle can line up; a stepped side stays
+            out_c = self._segment_curve(keys, reader, names, i)
+            in_c = self._segment_curve(keys, reader, names, i - 1)
+            if out_c is None or in_c is None:
+                continue
+            t, v = keys[i].get("time", 0), reader(key)[c]
+            ox, oy = out_c[c * 4], out_c[c * 4 + 1]
+            ix, iy = in_c[c * 4 + 2], in_c[c * 4 + 3]
+            slopes = [(oy - v) / (ox - t) if ox > t else None, (v - iy) / (t - ix) if ix < t else None]
+            slopes = [s for s in slopes if s is not None]
+            if not slopes:
+                continue
+            s = sum(slopes) / len(slopes)
+            out_c, in_c = list(out_c), list(in_c)
+            out_c[c * 4 + 1] = v + s * (ox - t)
+            in_c[c * 4 + 3] = v - s * (t - ix)
+            keys[i]["curve"] = [round(x, 5) for x in out_c]
+            keys[i - 1]["curve"] = [round(x, 5) for x in in_c]
+        self.notify()
+
+    def tangents_broken(self, animation: str, ref: KeyRef, channel: int) -> bool:
+        keys = self.timeline_keys(animation, ref)
+        k = next((k for k in keys if abs(k.get("time", 0) - ref.time) < KEY_EPS), None)
+        return k is not None and channel in k.get(BROKEN_FIELD, [])
+
     def insert_key(self, animation: str, row: KeyRef, time: float, record: bool = True) -> KeyRef:
         """Add a key on a curve timeline at time without changing the motion: bezier segments are
         split (de Casteljau), linear and stepped ones keep their shape."""
@@ -1614,6 +1844,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         data["skeleton"] = {"spine": STAMP_40, "fps": self.fps, "images": "./", "audio": ""}
         for anim in data["animations"].values():
             self._prune(anim)
+            _strip_editor_key_fields(anim)
         report = validate_output(data, self.images_dir, None, strict_one_shot=False, spine_version=None,
                                  full=True)
         errors = [e for e in report.errors if "no animations" not in e]
@@ -1634,6 +1865,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
                          "use Edit > Bake physics to keys")
         for anim in data["animations"].values():
             self._prune(anim)
+            _strip_editor_key_fields(anim)
         if stamp.startswith("4."):
             if stamp.startswith("4.0"):
                 data["skeleton"]["spine"] = stamp

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PIL import Image, ImageChops, ImageFilter
 
-from make_art import SS, _canvas, _finish, _save, dot, ring, smoke, soft_glow, sparkle
+from make_art import SS, _canvas, _finish, _save, dot, flash, ring, smoke, soft_glow, sparkle
 from make_art_casual import streak
 from make_art_slots import god_ray, star5
 
@@ -69,7 +69,45 @@ def steam_puff(size: int = 128) -> Image.Image:
     return _finish(mask, size, size)
 
 
+def ribbon(width: int = 128, height: int = 256) -> Image.Image:
+    """A thin fire ribbon: a crescent bulging toward +X, sharp at both ends, with a soft glow."""
+    W, H = width * SS, height * SS
+    mask, draw = _canvas(width, height)
+    draw.ellipse((-W * 0.9, H * 0.03, W * 0.94, H * 0.97), fill=255)
+    draw.ellipse((-W * 0.98, H * 0.08, W * 0.72, H * 0.92), fill=0)
+    glow = mask.filter(ImageFilter.GaussianBlur(W * 0.05)).point(lambda v: int(v * 0.6))
+    return _finish(ImageChops.lighter(glow, mask.filter(ImageFilter.GaussianBlur(W * 0.006))), width, height)
+
+
+def sigil(size: int = 256) -> Image.Image:
+    """Ground sigil: an eight-point star with a small ring at its heart, drawn in thin lines."""
+    import math
+    S = size * SS
+    c = S / 2
+    mask, draw = _canvas(size, size)
+    line = int(S * 0.014)
+    outer, inner = S * 0.46, S * 0.2
+    pts = []
+    for i in range(16):
+        r = outer if i % 2 == 0 else inner
+        a = math.radians(90 + i * 22.5)
+        pts.append((c + r * math.cos(a), c - r * math.sin(a)))
+    draw.polygon(pts, outline=255, width=line)
+    for i in range(0, 16, 2):  # spokes from the heart to every point
+        draw.line((c, c, *pts[i]), fill=150, width=max(1, line // 2))
+    r = S * 0.08
+    draw.ellipse((c - r, c - r, c + r, c + r), outline=255, width=line)
+    return _finish(mask.filter(ImageFilter.GaussianBlur(S * 0.003)), size, size)
+
+
 def main() -> None:
+    _save(flash(), "fire_eruption", "flash")
+    _save(soft_glow(), "fire_eruption", "glow")
+    _save(ring(256, 0.05), "fire_eruption", "ring")
+    _save(dot(128), "fire_eruption", "blob")
+    _save(dot(32), "fire_eruption", "ember")
+    _save(ribbon(), "fire_eruption", "ribbon")
+    _save(sigil(), "fire_eruption", "sigil")
     _save(steam_puff(), "steam_rise", "particle")
     _save(dot(64), "notification_ping", "dot")
     _save(ring(), "notification_ping", "ring")

@@ -89,7 +89,7 @@ def _runtime_sample(json_path: Path, times: list[float]) -> dict:
                         "light_reveal", "gem_shatter", "bubble_pop", "heart_burst", "star_rating", "tap_ripple",
                         "firework", "portal_swirl", "water_splash", "notification_ping", "loading_spinner",
                         "chest_open_rays", "focus_lines", "alert_pop", "dust_puff", "dash_lines", "stun_stars",
-                        "sleep_zzz", "flame_burst")],
+                        "sleep_zzz", "flame_burst", "fire_eruption")],
     ("dust_puff", {"one_side": True}),
     ("notification_ping", {"rings": 0}),
     ("firework", {"launch_portion": 0}),

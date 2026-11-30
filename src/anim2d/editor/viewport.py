@@ -169,6 +169,11 @@ class Viewport(QWidget):
         if self._drag and self._drag["op"] == "create":
             p.setPen(QPen(SELECTED, 2, Qt.PenStyle.DashLine))
             p.drawLine(self.to_screen(*self._drag["start"]), self.to_screen(*self._drag["now"]))
+        if self._drag and self._drag["op"] == "marquee":
+            p.setPen(QPen(SELECTED, 1, Qt.PenStyle.DashLine))
+            p.setBrush(QColor(255, 207, 64, 36))
+            p.drawRect(QRectF(self._drag["start"], self._drag["now"]).normalized())
+            p.setBrush(Qt.BrushStyle.NoBrush)
         if self.read_only:  # the Preview: no tools, no mode border
             p.setPen(QColor("#9aa0aa"))
             p.drawText(10, 20, f"PREVIEW  ·  zoom {self.zoom * 100:.0f}%")
@@ -802,6 +807,81 @@ class Viewport(QWidget):
                     return "slot", item.slot
         return None
 
+    # --- box (marquee) selection ---------------------------------------------------------------
+
+    def _marquee_target(self, hit, shape, ctrl: bool) -> str | None:
+        """What a drag from empty space box-selects: the vertices of the mesh or shape being edited
+        (when pressing on nothing or on that slot), else bones (from nothing; with Ctrl, also from an image)."""
+        mesh = self.state.active_mesh()
+        editing = mesh[0] if mesh is not None else shape[0] if shape is not None else None
+        if editing is not None and (hit is None or hit == ("slot", editing)):
+            return "vertices"
+        if hit is None or (ctrl and hit[0] != "bone"):
+            return "bones"
+        return None
+
+    def bones_in_rect(self, rect: QRectF) -> list[str]:
+        """Selectable bones with any part inside the screen rectangle, in skeleton order."""
+        opts = self.state.view_options
+        if not (self.show_bones and opts["bones"]["visible"] and opts["bones"]["select"]):
+            return []
+        from PySide6.QtCore import QLineF
+        world = self.state.evaluator().bone_world(self.state.time)
+        edges = [QLineF(rect.topLeft(), rect.topRight()), QLineF(rect.topRight(), rect.bottomRight()),
+                 QLineF(rect.bottomRight(), rect.bottomLeft()), QLineF(rect.bottomLeft(), rect.topLeft())]
+        found = []
+        for bone in self.state.doc.bones:
+            name = bone["name"]
+            if self.state.bone_hidden(name) or name in self.state.unselectable:
+                continue
+            m = world[name]
+            origin = self.to_screen(m[4], m[5])
+            length = bone.get("length", 0)
+            tip = self.to_screen(*affine.apply(m, length, 0)) if length > 0 else origin
+            seg = QLineF(origin, tip)
+            if rect.contains(origin) or rect.contains(tip) or any(
+                    seg.intersects(e)[0] == QLineF.IntersectionType.BoundedIntersection for e in edges):
+                found.append(name)
+        return found
+
+    def vertices_in_rect(self, rect: QRectF) -> set[int]:
+        """Indices of the edited mesh's (or shape's) vertices inside the screen rectangle."""
+        mesh = self.state.active_mesh()
+        if mesh is not None:
+            points = self.state.evaluator().mesh_world_vertices(*mesh, self.state.time)
+        else:
+            _, item = self._shape_item()
+            if item is None:
+                return set()
+            points = item.points[:1] if item.kind == "point" else item.points
+        return {i for i, (x, y) in enumerate(points) if rect.contains(self.to_screen(x, y))}
+
+    def _finish_marquee(self, d: dict) -> None:
+        st = self.state
+        rect = QRectF(d["start"], d["now"]).normalized()
+        if rect.width() < 4 and rect.height() < 4:  # a click, not a drag (Ctrl or not): what clicking did before
+            if st.tool == "select" and st.vertex_selection:
+                st.set_vertex_selection(set())
+            if d["hit"]:
+                st.select(*d["hit"])
+            elif st.tool == "select":
+                st.select(None)
+            return
+        if d["target"] == "vertices":
+            inside = self.vertices_in_rect(rect)
+            st.set_vertex_selection(set(st.vertex_selection) | inside if d["add"] else inside)
+            count = len(st.vertex_selection)
+            self.status.emit(f"{count} vert{'ices' if count != 1 else 'ex'} selected")
+            return
+        current = st.selected_bones() if d["add"] else []
+        bones = current + [b for b in self.bones_in_rect(rect) if b not in current]
+        if bones:
+            st.select_bones(bones)
+        elif not d["add"]:
+            st.select(None)
+        count = len(bones)
+        self.status.emit(f"{count} bone{'s' if count != 1 else ''} selected")
+
     # --- drag operations (also used by tests) ------------------------------------------------
 
     def _target(self) -> tuple[str, str] | None:
@@ -1039,6 +1119,10 @@ class Viewport(QWidget):
         d, self._drag = self._drag, None
         if not d:
             return None
+        if d["op"] == "marquee":
+            self._finish_marquee(d)
+            self.update()
+            return None
         if d["op"] != "create":
             self.update()
             return d["name"]
@@ -1123,10 +1207,20 @@ class Viewport(QWidget):
                 self.begin_drag(wx, wy, tool if tool in ("translate", "rotate", "scale") else "translate")
             self.update()
             return
+        hit = self.pick(pos)
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        # Box select: from anywhere with the Select tool (or with Ctrl); with the transform tools, like Maya,
+        # from empty space too (the gizmo handles transform; a click on nothing keeps the selection).
+        if tool == "select" or (tool in MULTI_SELECT_TOOLS and (ctrl or hit is None)):
+            target = self._marquee_target(hit, shape, ctrl)
+            if target is not None:  # box select; a click without a drag acts as before (see end_drag)
+                add = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+                self._drag = {"op": "marquee", "kind": "marquee", "name": "", "target": target,
+                              "start": pos, "now": pos, "add": add, "ctrl": ctrl, "hit": hit}
+                return
         if tool == "select" and self.state.vertex_selection:
             self.state.set_vertex_selection(set())
-        hit = self.pick(pos)
-        if mods & Qt.KeyboardModifier.ControlModifier and tool in MULTI_SELECT_TOOLS and hit and hit[0] == "bone":
+        if ctrl and tool in MULTI_SELECT_TOOLS and hit and hit[0] == "bone":
             # Ctrl+click on a bone: add it to the selection or take it out; then drag every selected bone.
             # (Ctrl+click on anything else selects it as before.)
             self.state.toggle_bone(hit[1])
@@ -1175,6 +1269,10 @@ class Viewport(QWidget):
         if self._drag and self._drag.get("op") == "motion":
             self._drag_motion_path(pos)
             return
+        if self._drag and self._drag.get("op") == "marquee":
+            self._drag["now"] = pos
+            self.update()
+            return
         if self._drag:
             wx, wy = self.to_world(pos)
             self.drag_to(wx, wy, axis_only=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
@@ -1191,6 +1289,8 @@ class Viewport(QWidget):
                 self._drag = None
                 self.state.doc.notify()
                 return
+            if self._drag and self._drag.get("op") == "marquee":
+                self._drag["now"] = event.position()  # the box ends where the mouse is let go
             self.end_drag()
 
     # --- reference footage -------------------------------------------------------------------

@@ -81,7 +81,7 @@ class EditorWindow(QMainWindow):
         # windows can be any size
         self.timeline_dock = self._dock("Timeline", self._scrolled(self.timeline), Qt.DockWidgetArea.BottomDockWidgetArea)
         self.dopesheet_dock = self._dock("Dopesheet", self.timeline.sheet, Qt.DockWidgetArea.BottomDockWidgetArea)
-        self.graph_dock = self._dock("Graph", self.timeline.graph, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.graph_dock = self._dock("Graph", self.timeline.graph_panel, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.splitDockWidget(self.timeline_dock, self.dopesheet_dock, Qt.Orientation.Vertical)
         self.tabifyDockWidget(self.dopesheet_dock, self.graph_dock)
         self.dopesheet_dock.raise_()
@@ -539,13 +539,19 @@ class EditorWindow(QMainWindow):
             self.validation_label.setStyleSheet("color: #8ee08e")
 
     def doc_undo(self) -> None:
+        self.timeline.graph.end_drag()  # a graph drag in progress would re-apply its edit afterwards
         self.doc.undo()
 
     def doc_redo(self) -> None:
+        self.timeline.graph.end_drag()
         self.doc.redo()
 
     def delete_selected(self) -> None:
-        if self.timeline.sheet.selected and self.timeline.sheet.hasFocus():
+        if self.timeline.sheet.hasFocus() or self.timeline.graph.hasFocus():
+            # Delete in the dopesheet or graph removes keys, never the selected bone or slot
+            self.timeline.graph.end_drag()  # a graph drag in progress would bring them back
+            if self.timeline.graph.hasFocus():
+                self.timeline.graph.channel_sel = set()
             self.timeline.sheet.delete_selected()
             return
         sel = self.state.selection
@@ -624,6 +630,7 @@ class EditorWindow(QMainWindow):
         self.store.setValue("last_dir", str(Path(path).parent))
 
     def set_document(self, doc: Document) -> None:
+        self.timeline.graph.end_drag()  # a graph drag must not carry the old skeleton into the new one
         self.state.set_document(doc)
         self.preview.set_document(doc)
         self._doc_changed()

@@ -51,6 +51,7 @@ GENERATORS: dict[str, tuple[int, Generator]] = {
     "orbit_stars": (1, ui_generators.orbit_stars),
     "float_letters": (1, ui_generators.float_letters),
     "flame_rise": (1, ui_generators.flame_rise),
+    "fire_eruption": (1, ui_generators.fire_eruption),
     "particle_emitter": (1, emitter_generators.particle_emitter),
 }
 

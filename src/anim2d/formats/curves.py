@@ -8,6 +8,7 @@ A key's "curve" is "stepped" or a flat list with 4 numbers per value channel:
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 BEZIER_POINTS = 9
@@ -138,3 +139,52 @@ def split_bezier(t0: float, v0: float, handles: tuple[float, float, float, float
     p012, p123 = lerp(p01, p12), lerp(p12, p23)
     mid_point = lerp(p012, p123)
     return [*p01, *p012], mid_point[1], [*p123, *p23]
+
+
+# --- Maya-style tangent types (graph editor) ------------------------------------------------
+
+TANGENT_TYPES = ("auto", "spline", "clamped", "linear", "flat", "plateau")
+
+
+def tangent_slopes(times: list[float], values: list[float], i: int, kind: str) -> tuple[float, float]:
+    """(incoming slope, outgoing slope) in value per second for key i of one channel, as Maya's
+    tangent types compute them. Spine stores no tangent type: the result is baked into handles.
+
+    auto: smooth, but never overshoots a neighbour (monotone cubic); first, last and peak keys flat.
+    spline: Catmull-Rom style, through the neighbours (may overshoot).
+    clamped: spline, but flat where a neighbour has (nearly) the same value.
+    linear: straight towards each neighbour. flat: horizontal.
+    plateau: spline with peaks, first and last keys flat and the slope limited so it does not overshoot.
+    """
+    n = len(times)
+    left = (values[i] - values[i - 1]) / (times[i] - times[i - 1]) if i > 0 and times[i] > times[i - 1] else None
+    right = (values[i + 1] - values[i]) / (times[i + 1] - times[i]) if i + 1 < n and times[i + 1] > times[i] else None
+    if kind == "flat":
+        return 0.0, 0.0
+    if kind == "linear":
+        return (left if left is not None else right or 0.0), (right if right is not None else left or 0.0)
+    if left is None or right is None:  # first or last key
+        if kind in ("auto", "plateau"):
+            return 0.0, 0.0
+        s = left if left is not None else right or 0.0
+        return s, s
+    spline = (values[i + 1] - values[i - 1]) / (times[i + 1] - times[i - 1])
+    if kind == "spline":
+        return spline, spline
+    if kind == "clamped":
+        span = max(abs(values[i + 1] - values[i]), abs(values[i] - values[i - 1]), 1e-9)
+        if min(abs(values[i + 1] - values[i]), abs(values[i] - values[i - 1])) <= span * 0.01:
+            return 0.0, 0.0
+        return spline, spline
+    peak = left * right <= 0  # the key is a peak, a valley, or sits on a flat stretch
+    if peak:
+        return 0.0, 0.0
+    if kind == "plateau":
+        limit = 3 * min(abs(left), abs(right))  # a handle at 1/3 of the segment stays within the next value
+        s = math.copysign(min(abs(spline), limit), spline)
+        return s, s
+    # auto: Fritsch-Carlson weighted harmonic mean, the classic overshoot-free smooth slope
+    h0, h1 = times[i] - times[i - 1], times[i + 1] - times[i]
+    w0, w1 = 2 * h1 + h0, h1 + 2 * h0
+    s = (w0 + w1) / (w0 / left + w1 / right)
+    return s, s

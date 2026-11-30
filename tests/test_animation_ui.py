@@ -15,35 +15,9 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from anim2d.editor.document import Document, KeyRef  # noqa: E402
-from anim2d.editor.state import EditorState  # noqa: E402
-from anim2d.editor.timeline import RULER_H, ROW_H, TimelinePanel  # noqa: E402
+from anim2d.editor.timeline import RULER_H, ROW_H  # noqa: E402
 
 ROTATE = KeyRef("bones", "arm", "rotate", 0)
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
-def panel(qapp):
-    doc = Document()
-    doc.add_bone("root", "arm", length=50)
-    doc.add_bone("root", "leg", length=50)
-    doc.add_animation("wave")
-    for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
-        doc.set_bone_key("wave", "arm", "rotate", t, value=v)
-    doc.set_bone_key("wave", "arm", "translate", 0.5, x=10, y=5)
-    state = EditorState(doc)
-    state.set_mode("animate")
-    p = TimelinePanel(state)
-    p.resize(900, 300)
-    p.show()
-    p.sheet.resize(900, 300)
-    p.sheet.show()
-    qapp.processEvents()
-    return p
 
 
 def mouse(widget, kind, pos: QPointF, button=Qt.MouseButton.LeftButton, modifiers=Qt.KeyboardModifier.NoModifier):
@@ -59,6 +33,12 @@ def drag(widget, a: QPointF, b: QPointF, steps: int = 4):
     for i in range(1, steps + 1):
         mouse(widget, "move", a + (b - a) * (i / steps))
     mouse(widget, "release", b)
+
+
+def show_graph(panel, qapp):
+    panel.graph_panel.resize(900, 430)
+    panel.graph_panel.show()
+    qapp.processEvents()
 
 
 def row_y(sheet, index: int) -> float:
@@ -97,8 +77,7 @@ def test_plain_click_in_empty_space_moves_playhead(panel):
 
 def test_graph_drag_value_handle_and_insert(panel, qapp):
     sheet, graph, st = panel.sheet, panel.graph, panel.state
-    graph.resize(900, 400)
-    graph.show()
+    show_graph(panel, qapp)
     sheet.selected = {KeyRef("bones", "arm", "rotate", 0.5)}
     graph.repaint()
     qapp.processEvents()
@@ -133,8 +112,7 @@ def test_graph_drag_value_handle_and_insert(panel, qapp):
 
 def test_graph_shows_selected_bone_rows_and_legend_toggles(panel, qapp):
     graph, st = panel.graph, panel.state
-    graph.resize(900, 400)
-    graph.show()
+    show_graph(panel, qapp)
     panel.sheet.selected = set()
     st.select("bone", "arm")
     graph.repaint()

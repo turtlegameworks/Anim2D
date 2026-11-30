@@ -37,6 +37,7 @@ or **File → Unity Bridge…**.
 | Dash Lines (`dash_lines`) | gameplay | `dash_lines` | Speed streaks trail behind something moving fast to +X: dashes, sprints, swipes. Mirror for -X. | [GIF](screenshots/fx_presets/dash_lines.gif) |
 | Dust Puff (`dust_puff`) | gameplay | `dust_puff` | Puffs of dust kick out along the ground and rise as they fade: landings, jumps, runs, skids. | [GIF](screenshots/fx_presets/dust_puff.gif) |
 | Flame Burst (`flame_burst`) | gameplay | `flame_rise` | Tongues of fire lick up from a base over a warm glow: burning, fire damage, torches, campfires. | [GIF](screenshots/fx_presets/flame_burst.gif) |
+| Fire Eruption (`fire_eruption`) | gameplay | `fire_eruption` | A flash opens a glowing fire circle on the ground, a column of bubbling flame erupts with swirling fire ribbons, then breaks into rising embers: fire spells, geysers, eruptions. | [GIF](screenshots/fx_presets/fire_eruption.gif) |
 | Sleep Zzz (`sleep_zzz`) | gameplay | `float_letters` | Z letters float up one after another, growing and swaying: sleeping, idle, bored. | [GIF](screenshots/fx_presets/sleep_zzz.gif) |
 | Stun Stars (`stun_stars`) | gameplay | `orbit_stars` | Stars circle above a head on a flat ring, bigger at the front: stunned, dizzy, knocked out. | [GIF](screenshots/fx_presets/stun_stars.gif) |
 | Lightning Strike (`lightning_strike`) | magic | `flicker_bolt` | A bolt flickers down from above and flashes where it hits. | [GIF](screenshots/fx_presets/lightning_strike.gif) |

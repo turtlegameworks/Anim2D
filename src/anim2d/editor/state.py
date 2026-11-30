@@ -171,6 +171,16 @@ class EditorState(QObject):
         self.extra_bones = bones[1:]
         self.selection_changed.emit()
 
+    def select_bones(self, bones: list[str]) -> None:
+        """Select several bones at once (box select); the first one is the active one."""
+        bones = list(dict.fromkeys(b for b in bones if self.doc.has_bone(b)))
+        sel = Selection("bone", bones[0]) if bones else Selection()
+        if sel != self.selection or bones[1:] != self.extra_bones or self.vertex_selection:
+            self.selection = sel
+            self.extra_bones = bones[1:]
+            self.vertex_selection = set()
+            self.selection_changed.emit()
+
     def set_vertex_selection(self, vertices: set[int]) -> None:
         if vertices != self.vertex_selection:
             self.vertex_selection = set(vertices)
