@@ -669,3 +669,57 @@ def test_a_handle_drag_that_changes_nothing_records_no_undo(g):
     h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
     gdrag(graph, at(h[0], h[1]), at(h[0], h[1]) + QPointF(40, 0))  # further right: clamped, no change
     assert doc.can_redo and doc.timeline_keys("wave", ROTATE)[0]["curve"] == h
+
+
+def _start_move(graph, sheet, at):
+    """Middle-drag the selected key at 0.5 right by 0.2 s, without releasing. Returns the press point."""
+    graph.set_channel_selection({(rot(0.5), 0)})
+    graph.repaint()
+    a = at(0.75, 10)
+    mouse(graph, "press", a, MID, NONE)
+    mouse(graph, "move", a + QPointF(0.2 * sheet.fps * sheet.frame_px, 0), MID, NONE)
+    return a
+
+
+def test_an_edit_during_a_drag_ends_it(g):
+    """A key set (K) or any other recorded edit mid-drag ends the drag: its next move must not
+    restore the drag's starting snapshot over the edit."""
+    graph, sheet, doc, at, refresh = g
+    a = _start_move(graph, sheet, at)
+    doc.set_bone_key("wave", "arm", "rotate", 0.25, value=30)  # e.g. K with the button still held
+    px = sheet.fps * sheet.frame_px
+    mouse(graph, "move", a + QPointF(0.3 * px, 0), MID, NONE)
+    mouse(graph, "release", a + QPointF(0.3 * px, 0), MID, NONE)
+    times = [k["time"] for k in doc.timeline_keys("wave", ROTATE)]
+    assert times == [0, 0.25, pytest.approx(0.7), 1.0]  # the new key stays; the move stops where it was
+
+
+def test_switching_skeleton_in_the_project_mid_drag_drops_the_drag(g):
+    graph, sheet, doc, at, refresh = g
+    a = _start_move(graph, sheet, at)
+    doc.add_skeleton("other")  # the same Document now edits another skeleton
+    other = doc.data
+    px = sheet.fps * sheet.frame_px
+    mouse(graph, "move", a + QPointF(0.3 * px, 0), MID, NONE)
+    mouse(graph, "release", a + QPointF(0.3 * px, 0), MID, NONE)
+    assert doc.data is other and "wave" not in doc.data.get("animations", {})
+
+
+def test_a_pending_handle_drag_applies_its_release_position(g):
+    graph, sheet, doc, at, refresh = g
+    graph.select_all()
+    graph.set_tangents("flat")
+    graph.set_channel_selection({(rot(0), 0)})
+    refresh()
+    doc.set_key_handles("wave", rot(0), 0, (0.5, 0, 0.5 - 0.5 / 3, 60), record=False)  # out handle at the edge
+    refresh()
+    h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
+    p = at(h[0], h[1])
+    mouse(graph, "press", p, LEFT, NONE)
+    mouse(graph, "move", p + QPointF(40, 0), LEFT, NONE)  # clamped at the edge: nothing changes yet
+    mouse(graph, "release", at(h[0], 20) + QPointF(40, 0), LEFT, NONE)  # let go higher up
+    assert doc.timeline_keys("wave", ROTATE)[0]["curve"][1] == pytest.approx(20, abs=0.5)
+    depth = len(doc._undo)
+    h = doc.timeline_keys("wave", ROTATE)[0]["curve"]
+    click(graph, at(h[0], h[1]))  # a click on a handle changes nothing and records nothing
+    assert len(doc._undo) == depth and doc.timeline_keys("wave", ROTATE)[0]["curve"] == h

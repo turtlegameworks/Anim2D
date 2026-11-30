@@ -570,7 +570,7 @@ class GraphView(QWidget):
             if already and self._drag:  # a click without a drag then selects just this key
                 self._drag["click"] = pair
         else:
-            self._start_handle_drag(payload)
+            self._start_handle_drag(payload, pos)
 
     def _start_transform(self, pos: QPointF, constrain: bool, axis: str | None = None,
                          pivot_px: QPointF | None = None) -> None:
@@ -595,7 +595,7 @@ class GraphView(QWidget):
                       "constrain": constrain, "axis": axis, "started": False, "start": None,
                       "other": set(self.sheet.selected) - {r for r, _ in items}}
 
-    def _start_handle_drag(self, payload) -> None:
+    def _start_handle_drag(self, payload, pos: QPointF) -> None:
         """Drag one handle; with unified tangents (handles in one line, not broken) the key's other
         handle turns with it and keeps its length."""
         st = self.state
@@ -603,7 +603,8 @@ class GraphView(QWidget):
         keys = st.doc.timeline_keys(st.animation, row)
         ref = KeyRef(row.group, row.owner, row.timeline, keys[seg].get("time", 0))
         ch = c if row.group != "deform" else 0
-        drag = {"handle": (ref, c, end), "doc": st.doc, "started": False, "mirror": None}
+        drag = {"handle": (ref, c, end), "doc": st.doc, "x": pos.x(), "y": pos.y(), "started": False,
+                "mirror": None}
         owner = seg + end  # the key the handle belongs to
         other_seg, other_end = (seg - 1, 1) if end == 0 else (seg + 1, 0)
         h = cv.channel_handles(keys[seg].get("curve"), ch)
@@ -644,8 +645,8 @@ class GraphView(QWidget):
                 self.unsetCursor()
             return
         st = self.state
-        if "doc" in d and d["doc"] is not st.doc:  # another skeleton was opened mid-drag: drop it,
-            self._drag = None  # never restore the old skeleton's snapshot into the new one
+        if self._edited_elsewhere(d):  # another skeleton, or an edit (K, Delete, undo...) mid-drag:
+            self._drag = None  # keep what is there; never restore the drag's old snapshot over it
             return
         if d.get("pan"):
             self.sheet.scroll_x = max(0.0, d["scroll"] - (pos.x() - d["x"]))
@@ -734,6 +735,7 @@ class GraphView(QWidget):
                     not any(abs(v - d["orig"][item]) > 1e-9 for item, v in values.items()):
                 return
             st.doc.checkpoint("Scale keys" if d["xf"] == "scale" else "Move keys")
+            d["rev"] = st.doc.revision
             d["start"] = st.doc.state_snapshot()
             d["started"] = True
             d["axis"] = axis
@@ -792,6 +794,7 @@ class GraphView(QWidget):
             return  # nothing changes yet: no undo step, redo kept
         if not d["started"]:
             st.doc.checkpoint("Edit curve")
+            d["rev"] = st.doc.revision
             d["started"] = True
         st.doc.set_key_handles(st.animation, ref, ch, tuple(h), record=False)
         mirror = d.get("mirror")
@@ -810,9 +813,11 @@ class GraphView(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         d, self._drag = self._drag, None
-        if d and d.get("doc") is not None and d["doc"] is not self.state.doc:
-            d = None  # another skeleton was opened mid-drag: nothing to finish
-        if d and ("xf" in d or "handle" in d and d.get("started")):
+        if d and self._edited_elsewhere(d):
+            d = None  # the document changed under the drag: nothing to finish
+        pos = event.position()
+        moved = d is not None and (abs(pos.x() - d.get("x", pos.x())) >= 1 or abs(pos.y() - d.get("y", pos.y())) >= 1)
+        if d and ("xf" in d or "handle" in d and (d.get("started") or moved)):
             try:  # the edit ends where the mouse is let go, not at the last move event
                 if "xf" in d:
                     self._drag_transform(d, event.position())
@@ -834,6 +839,15 @@ class GraphView(QWidget):
             elif not d["mods"] & (Mod.ShiftModifier | Mod.ControlModifier):
                 self.set_channel_selection(set())  # a plain click in empty space clears the selection
             self.update()
+
+    def _edited_elsewhere(self, d: dict) -> bool:
+        """Whether the document changed under a drag by something other than the drag itself:
+        another document, or (once the drag has recorded its undo step) any later recorded edit,
+        undo, redo or skeleton switch."""
+        doc = self.state.doc
+        if "doc" in d and d["doc"] is not doc:
+            return True
+        return d.get("rev") is not None and doc.revision != d["rev"]
 
     def end_drag(self) -> None:
         """Stop a drag now (before undo or redo restores the document), so further mouse moves

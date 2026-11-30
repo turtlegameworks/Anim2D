@@ -150,6 +150,9 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         self.dirty = False
         self._undo: list[tuple[str, str]] = []
         self._redo: list[tuple[str, str]] = []
+        # Counts recorded edits, undo/redo and skeleton switches: an interactive drag that re-applies
+        # its edit from a snapshot stops when someone else has changed the document meanwhile.
+        self.revision = 0
         self.listeners: list[Callable[[], None]] = []
         # Weights view memory (this session only, not saved): bones bound with no weight yet, and
         # the bone setup transforms at the last Bind, for Update Bindings. Keyed (skin, slot, mesh).
@@ -194,6 +197,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         return json.dumps(self.data, separators=(",", ":"))
 
     def checkpoint(self, label: str) -> None:
+        self.revision += 1
         self._undo.append((label, self._snapshot()))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
@@ -225,6 +229,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         if not self._undo:
             return False
         label, snap = self._undo.pop()
+        self.revision += 1
         self._redo.append((label, self._snapshot()))
         self.data = json.loads(snap)
         self.dirty = True
@@ -235,6 +240,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         if not self._redo:
             return False
         label, snap = self._redo.pop()
+        self.revision += 1
         self._undo.append((label, self._snapshot()))
         self.data = json.loads(snap)
         self.dirty = True
@@ -284,6 +290,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
         data, undo, redo = self.other_skeletons.pop(name)
         self.other_skeletons[self.skeleton_name] = (self.data, self._undo, self._redo)
         self.skeleton_name, self.data, self._undo, self._redo = name, data, undo, redo
+        self.revision += 1
         self.extra_bound_bones, self.bind_poses = {}, {}
         self._normalize()
         self.notify()
