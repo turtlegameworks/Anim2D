@@ -859,9 +859,7 @@ class Viewport(QWidget):
     def _finish_marquee(self, d: dict) -> None:
         st = self.state
         rect = QRectF(d["start"], d["now"]).normalized()
-        if rect.width() < 4 and rect.height() < 4:  # a click, not a drag: what clicking did before
-            if d["ctrl"]:
-                return
+        if rect.width() < 4 and rect.height() < 4:  # a click, not a drag (Ctrl or not): what clicking did before
             if st.tool == "select" and st.vertex_selection:
                 st.set_vertex_selection(set())
             if d["hit"]:

@@ -882,10 +882,11 @@ class GraphView(QWidget):
             self.v_min, self.v_max = v + (self.v_min - v) * factor, v + (self.v_max - v) * factor
         self.update()
 
-    GRAPH_KEYS = (Qt.Key.Key_F, Qt.Key.Key_A, Qt.Key.Key_W, Qt.Key.Key_R)
+    GRAPH_KEYS = (Qt.Key.Key_F, Qt.Key.Key_A, Qt.Key.Key_W, Qt.Key.Key_R,
+                  Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
 
     def event(self, event) -> bool:
-        # F, A, W and R act on the graph while it has focus (the window's shortcuts otherwise).
+        # F, A, W, R and Delete act on the graph while it has focus (the window's shortcuts otherwise).
         if (event.type() == QEvent.Type.ShortcutOverride and event.key() in self.GRAPH_KEYS
                 and not event.modifiers() & (Mod.ControlModifier | Mod.AltModifier)):
             event.accept()

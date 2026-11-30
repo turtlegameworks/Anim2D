@@ -288,3 +288,50 @@ def test_one_key_has_a_move_gizmo_but_nothing_to_scale(g):
     assert graph.gizmo() == []
     graph.set_channel_selection({(rot(0), 0), (rot(1.0), 0), (rot(0.5), 0)})
     assert {z for z, _, _, _ in graph.gizmo()} == {"tl", "tr", "bl", "br", "l", "r", "t", "b"}
+
+
+def test_delete_key_removes_picked_keys(g):
+    graph, sheet, doc, at, refresh = g
+    click(graph, at(0.5, 60))
+    assert sheet.selected == {rot(0.5)}
+    graph.setFocus()
+    QTest.keyClick(graph, Qt.Key.Key_Delete)
+    assert sheet.selected == set() and not graph.channel_sel
+    times = [k["time"] for k in doc.data["animations"]["wave"]["bones"]["arm"]["rotate"]]
+    assert 0.5 not in times and len(times) == 2
+
+
+def test_delete_in_the_graph_wins_over_the_window_shortcut(qapp):
+    """In the full window, Delete with the graph focused deletes keys, not the selected bone."""
+    import tempfile
+
+    from PySide6.QtCore import QSettings
+
+    from anim2d.editor.document import Document
+    from anim2d.editor.main_window import EditorWindow
+    doc = Document()
+    doc.add_bone("root", "arm", length=50)
+    doc.add_animation("wave")
+    for t, v in ((0, 0), (0.5, 60), (1.0, -20)):
+        doc.set_bone_key("wave", "arm", "rotate", t, value=v)
+    doc.dirty = False
+    win = EditorWindow(doc, settings_store=QSettings(tempfile.mktemp(suffix=".ini"), QSettings.Format.IniFormat))
+    try:
+        win.show()
+        win.state.set_mode("animate")
+        win.state.set_animation("wave")
+        win.state.select("bone", "arm")
+        graph, sheet = win.timeline.graph, win.timeline.sheet
+        sheet.selected = {rot(0.5)}
+        graph.show()
+        graph.activateWindow()
+        graph.setFocus()
+        qapp.processEvents()
+        QTest.keyClick(graph, Qt.Key.Key_Delete)
+        qapp.processEvents()
+        assert doc.has_bone("arm"), "Delete in the graph must not delete the bone"
+        times = [k["time"] for k in doc.data["animations"]["wave"]["bones"]["arm"]["rotate"]]
+        assert times == [0, 1.0]
+    finally:
+        win.doc.dirty = False
+        win.close()
