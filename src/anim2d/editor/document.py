@@ -1514,6 +1514,7 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
             times = [k.get("time", 0) for k in keys]
             index = {round(t / KEY_EPS): j for j, t in enumerate(times)}
             values = None if reader is None else [reader(k) for k in keys]
+            columns: dict[int, list[float]] = {}  # each channel's values, built once per timeline
 
             def at(ref: KeyRef) -> int | None:
                 i = index.get(round(ref.time / KEY_EPS))
@@ -1537,7 +1538,9 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
                 if values is None:
                     s_in = s_out = None
                 else:
-                    s_in, s_out = cv.tangent_slopes(times, [v[c] for v in values], i, kind)
+                    if c not in columns:
+                        columns[c] = [v[c] for v in values]
+                    s_in, s_out = cv.tangent_slopes(times, columns[c], i, kind)
                 for seg, end in ((i, 0), (i - 1, 1)):
                     if seg < 0 or seg + 1 >= len(keys) or (end == 1 and keys[seg].get("curve") == "stepped"
                                                           and seg not in converting):
