@@ -1507,10 +1507,21 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
             times = [k.get("time", 0) for k in keys]
             index = {round(t / KEY_EPS): j for j, t in enumerate(times)}
             values = None if reader is None else [reader(k) for k in keys]
-            for ref, c in pairs:
+
+            def at(ref: KeyRef) -> int | None:
                 i = index.get(round(ref.time / KEY_EPS))
                 if i is None:
                     i = next((j for j, t in enumerate(times) if abs(t - ref.time) < KEY_EPS), None)
+                return i
+
+            # stepped segments this command turns into curves: those after a fully selected key
+            converting = set()
+            for r in picked:
+                j = at(r) if (r.group, r.owner, r.timeline) == (group, owner, timeline) else None
+                if j is not None and j + 1 < len(keys) and keys[j].get("curve") == "stepped" and whole(r):
+                    converting.add(j)
+            for ref, c in pairs:
+                i = at(ref)
                 if i is None or not 0 <= c < len(names):
                     continue
                 if i + 1 < len(keys) and keys[i].get("curve") == "stepped" and not whole(ref):
@@ -1521,8 +1532,9 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
                 else:
                     s_in, s_out = cv.tangent_slopes(times, [v[c] for v in values], i, kind)
                 for seg, end in ((i, 0), (i - 1, 1)):
-                    if seg < 0 or seg + 1 >= len(keys) or end == 1 and keys[seg].get("curve") == "stepped":
-                        continue  # no segment, or the previous key's hold
+                    if seg < 0 or seg + 1 >= len(keys) or (end == 1 and keys[seg].get("curve") == "stepped"
+                                                          and seg not in converting):
+                        continue  # no segment, or the previous key's hold (unless this command replaces it)
                     t0, t1 = times[seg], times[seg + 1]
                     w = (t1 - t0) / 3
                     if values is None:

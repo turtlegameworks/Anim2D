@@ -683,17 +683,15 @@ class GraphView(QWidget):
     def _drag_transform(self, d: dict, pos: QPointF) -> None:
         st = self.state
         dx, dy = pos.x() - d["x"], pos.y() - d["y"]
+        axis = d["axis"]
         if not d["started"]:
             if abs(dx) < DRAG_PX and abs(dy) < DRAG_PX:
                 return
-            st.doc.checkpoint("Scale keys" if d["xf"] == "scale" else "Move keys")
-            d["start"] = st.doc.state_snapshot()
-            d["started"] = True
-            if d["constrain"] and d["axis"] is None:
-                d["axis"] = "time" if abs(dx) >= abs(dy) else "value"
-        if d["axis"] == "time":
+            if d["constrain"] and axis is None:
+                axis = "time" if abs(dx) >= abs(dy) else "value"
+        if axis == "time":
             dy = 0.0
-        elif d["axis"] == "value":
+        elif axis == "value":
             dx = 0.0
         sheet = self.sheet
         times: dict[KeyRef, float] = {}
@@ -726,6 +724,16 @@ class GraphView(QWidget):
                     times[ref] = max(0.0, round(pt + (ref.time - pt) * sx, 4))
                 if (ref, c) in d["orig"] and dy:
                     values[(ref, c)] = pv + (d["orig"][(ref, c)] - pv) * sy
+        if not d["started"]:
+            # Record the edit only once it changes something (a time-only drag moved straight up
+            # changes nothing): until then the drag stays pending and redo is kept.
+            if not any(abs(t - r.time) >= 1e-4 for r, t in times.items()) and \
+                    not any(abs(v - d["orig"][item]) > 1e-9 for item, v in values.items()):
+                return
+            st.doc.checkpoint("Scale keys" if d["xf"] == "scale" else "Move keys")
+            d["start"] = st.doc.state_snapshot()
+            d["started"] = True
+            d["axis"] = axis
         st.doc.restore_snapshot(d["start"])
         moved = st.doc.transform_keys(st.animation, times, values, record=False)
         self._own_change = True
@@ -795,6 +803,14 @@ class GraphView(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         d, self._drag = self._drag, None
+        if d and ("xf" in d or "handle" in d and d.get("started")):
+            try:  # the edit ends where the mouse is let go, not at the last move event
+                if "xf" in d:
+                    self._drag_transform(d, event.position())
+                else:
+                    self._drag_handle(d, event.position())
+            except EditorError as exc:
+                QMessageBox.warning(self, "Anim2D", str(exc))
         if d and d.get("zone"):
             self.update()
         if d and d.get("click") and not d.get("started"):
@@ -976,6 +992,7 @@ class GraphView(QWidget):
         elif key == Qt.Key.Key_A and event.modifiers() & Mod.ControlModifier:
             self.select_all()
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.end_drag()  # a drag in progress would bring the deleted keys back on its next move
             self.channel_sel = set()
             self.sheet.delete_selected()
         else:

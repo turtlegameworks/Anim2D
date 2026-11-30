@@ -549,6 +549,7 @@ class EditorWindow(QMainWindow):
     def delete_selected(self) -> None:
         if self.timeline.sheet.hasFocus() or self.timeline.graph.hasFocus():
             # Delete in the dopesheet or graph removes keys, never the selected bone or slot
+            self.timeline.graph.end_drag()  # a graph drag in progress would bring them back
             if self.timeline.graph.hasFocus():
                 self.timeline.graph.channel_sel = set()
             self.timeline.sheet.delete_selected()

@@ -571,3 +571,47 @@ def test_undo_during_a_graph_drag_ends_the_drag(qapp, tmp_path):
     finally:
         win.doc.dirty = False
         win.close()
+
+
+def test_a_tangent_type_shapes_both_ends_of_a_stepped_segment_it_replaces():
+    doc = _wave_doc()
+    doc.set_tangents("wave", [(rot(0), 0)], "stepped")
+    doc.set_tangents("wave", [(rot(0), 0), (rot(0.5), 0)], "flat")  # both keys of the stepped segment
+    curve = doc.timeline_keys("wave", ROTATE)[0]["curve"]
+    assert curve[1] == pytest.approx(0) and curve[3] == pytest.approx(60)  # flat out of 0 and into 0.5
+
+
+def test_a_drag_that_changes_nothing_records_no_undo(g):
+    graph, sheet, doc, at, refresh = g
+    doc.set_bone_key("wave", "arm", "rotate", 0.5, value=50)
+    doc.undo()
+    assert doc.can_redo
+    graph.set_channel_selection({(rot(0.5), 0), (rot(1.0), 0)})
+    refresh()
+    a = _zone(graph, "arrow_t")
+    gdrag(graph, a, a - QPointF(0, 30))  # the time arrow dragged straight up: no time change
+    assert doc.can_redo and [k["time"] for k in doc.timeline_keys("wave", ROTATE)] == [0, 0.5, 1.0]
+
+
+def test_a_drag_ends_where_the_mouse_is_released(g):
+    graph, sheet, doc, at, refresh = g
+    mouse(graph, "press", at(0.5, 60), LEFT, NONE)
+    mouse(graph, "move", at(0.6, 40), LEFT, NONE)
+    mouse(graph, "release", at(0.7, 40), LEFT, NONE)  # no move event at the release point
+    keys = doc.timeline_keys("wave", ROTATE)
+    assert keys[1]["time"] == pytest.approx(0.7, abs=1e-4) and keys[1]["value"] == pytest.approx(40, abs=0.5)
+
+
+def test_delete_during_a_drag_ends_it(g):
+    graph, sheet, doc, at, refresh = g
+    graph.set_channel_selection({(rot(0.5), 0)})
+    refresh()
+    graph.setFocus()
+    a = at(0.75, 10)
+    px = sheet.fps * sheet.frame_px
+    mouse(graph, "press", a, MID, NONE)
+    mouse(graph, "move", a + QPointF(0.2 * px, 0), MID, NONE)
+    QTest.keyClick(graph, Qt.Key.Key_Delete)  # the moved key goes
+    mouse(graph, "move", a + QPointF(0.3 * px, 0), MID, NONE)  # and stays gone
+    mouse(graph, "release", a + QPointF(0.3 * px, 0), MID, NONE)
+    assert [k["time"] for k in doc.timeline_keys("wave", ROTATE)] == [0, 1.0]
