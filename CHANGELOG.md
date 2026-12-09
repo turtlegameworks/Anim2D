@@ -21,11 +21,21 @@ A Maya-style Graph editor, box selection in the viewport, and the Fire Eruption 
   being edited. Shift or Ctrl adds to the selection.
 * **Fire Eruption** preset: a fire circle opens, a column of flame erupts with swirling ribbons, then breaks
   into rising embers.
+* **Reduce vertices** (mesh Properties, Setup mode): a 0–100 % slider that removes the least visible vertices
+  of a rigged, animated mesh, previewed live on the canvas and applied on release as one undo step. Vertices
+  where the mesh bends in any animation (between bones, at deform keys) go last; the vertices that stay keep
+  their weights and deform keys, so the rig and animations still work. **Keep outline** (on by default) leaves
+  the silhouette untouched.
 
 ### Changed
 
 * In the Graph, dragging a key moves it with the Move or Scale tool instead of only changing its value.
 * Delete with the Graph focused deletes the selected keys, never the selected bone or slot.
+
+### Fixed
+
+* Deleting mesh vertices no longer shifts the vertices that stay by a pixel or so in animated poses (weighted
+  meshes with deform keys): their stored data is now copied as is instead of being re-encoded.
 
 ## 0.20.0 (2026-11-18)
 

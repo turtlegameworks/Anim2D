@@ -248,6 +248,13 @@ including bone transform modes and shear. The editor therefore shows the pose th
   change the mesh is re-triangulated: a constrained Delaunay triangulation in image space that keeps
   the outline, including concave outlines. *Re-triangulate* does this on demand, for example
   for meshes imported from Spine. Re-triangulating replaces any custom internal edges from Spine.
+* **Reduce vertices (Setup mode):** drag the **Reduce** slider (0–100 %) to remove that share of the mesh's
+  vertices, least visible first; the canvas previews it live and releasing applies it as one undo step
+  (drag back to 0 before releasing to cancel). A vertex is cheap to remove when the mesh around it only
+  moves, turns or stretches evenly in every pose of every animation; vertices where it bends (between
+  bones, at deform keys) go last. The vertices that stay keep their weights and deform keys, so the rig and
+  animations still work. **Keep outline** (on by default) only removes interior vertices; turn it off to
+  simplify the outline too.
 * **Vertex drag mode (Setup mode):**
   * *Reshape*: vertices move and the image stretches with them.
   * *Edit mesh*: vertices and their UVs move together, so the image stays put and only the
