@@ -26,11 +26,16 @@ A Maya-style Graph editor, box selection in the viewport, and the Fire Eruption 
   where the mesh bends in any animation (between bones, at deform keys) go last; the vertices that stay keep
   their weights and deform keys, so the rig and animations still work. **Keep outline** (on by default) leaves
   the silhouette untouched.
+* **Optimize meshes on export** (Export → JSON or Binary): **Limit vertices to** (3,000 by default) reduces the
+  meshes in the exported data until the whole skeleton fits, for engines with a vertex budget (Unity,
+  Unreal). Every mesh gives up the same share, least visible vertices first; the project keeps every vertex.
 
 ### Changed
 
 * In the Graph, dragging a key moves it with the Move or Scale tool instead of only changing its value.
 * Delete with the Graph focused deletes the selected keys, never the selected bone or slot.
+* Mesh triangulation (adding or deleting vertices, Re-triangulate, Trace) is about twice as fast on large
+  meshes, with the same triangles.
 
 ### Fixed
 

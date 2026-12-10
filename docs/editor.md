@@ -540,6 +540,7 @@ and checks the result against Spine's own exports: see [Verification](#verificat
 | Animation clean up | Leaves out keys that change nothing (a key equal to its neighbours where the curves are linear or stepped). The motion is unchanged |
 | Warnings | Shows the export's notes |
 | Texture atlas: Pack | Packs the images into `<name>.atlas` and pages instead of copying them to `images/`. **Pack settings…** opens the [Texture Packer settings](#texture-packer) |
+| Optimize meshes | **Limit vertices to** (3,000 by default) removes the least visible mesh vertices from the exported data until the whole skeleton (every skin; a region counts 4) has at most that many. Each mesh gives up the same share of what it can lose, chosen like the mesh **Reduce** slider, so weights and deform keys of the vertices that stay are kept. **Keep outlines** only removes interior vertices. The project keeps every vertex; the notes say how many were removed, or that the limit could not be reached |
 
 **3.8 export:** some Spine 4.0 curves and timelines have no exact 3.8 form. Examples are split
 X/Y timelines, separate RGB and alpha timelines, and curves whose handles differ per channel.

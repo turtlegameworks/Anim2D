@@ -729,6 +729,89 @@ def reduce_vertices(doc: "Document", slot: str, name: str, percent: float, keep_
     return count
 
 
+@dataclass
+class VertexBudget:
+    """What optimize_meshes did: totals over every attachment of every skin (a region counts 4 vertices)."""
+    before: int
+    after: int
+    limit: int
+    reduced: list[tuple[str, str, str, int, int]] = field(default_factory=list)  # (skin, slot, mesh, before, after)
+    kept: list[str] = field(default_factory=list)  # meshes left as they are, and why
+
+    @property
+    def reached(self) -> bool:
+        return self.after <= self.limit
+
+
+def _attachment_vertices(att: dict[str, Any]) -> int:
+    kind = att.get("type", "region")
+    if kind == "region":
+        return 4
+    if kind == "mesh" and "parent" not in att:
+        return parse_vertices(att).count
+    return 0  # linked meshes draw their parent's vertices; bounding boxes, paths, points are not drawn
+
+
+def total_vertices(doc: "Document") -> int:
+    """Vertices the runtime draws: every region (4) and mesh of every skin."""
+    return sum(_attachment_vertices(att) for skin in doc.data["skins"]
+               for atts in skin.get("attachments", {}).values() for att in atts.values())
+
+
+def optimize_meshes(doc: "Document", limit: int, keep_outline: bool = True,
+                    progress: Callable[[int, int], None] | None = None) -> VertexBudget:
+    """Bring the total vertex count (total_vertices) down to `limit` by removing the least visible vertices
+    of every mesh (see reduction_order), each mesh giving up the same share of what it can lose. Changes doc
+    without undo steps: meant for a copy made for export. Meshes that linked meshes share are kept."""
+    before = total_vertices(doc)
+    result = VertexBudget(before, before, limit)
+    if before <= limit:
+        return result
+    shared = {(skin.get("name"), slot, att.get("parent")) for skin in doc.data["skins"]
+              for slot, atts in skin.get("attachments", {}).items() for att in atts.values() if "parent" in att}
+    meshes = [(skin["name"], slot, name) for skin in doc.data["skins"]
+              for slot, atts in skin.get("attachments", {}).items() for name, att in atts.items()
+              if att.get("type") == "mesh" and "parent" not in att]
+    edit_skin = doc.edit_skin
+    plans: list[tuple[str, str, str, int, list[int]]] = []
+    try:
+        for i, (skin, slot, name) in enumerate(meshes):
+            if progress:
+                progress(i, len(meshes))
+            if any(s == slot and p == name for _, s, p in shared):
+                result.kept.append(f"{slot}/{name}: linked meshes use it")
+                continue
+            doc.edit_skin = skin
+            try:
+                order = reduction_order(doc, slot, name, keep_outline)
+            except (EditorError, KeyError) as exc:
+                result.kept.append(f"{slot}/{name}: {exc}")
+                continue
+            if order:
+                plans.append((skin, slot, name, parse_vertices(_mesh(doc, slot, name)).count, order))
+        need = before - limit
+        removable = sum(len(p[4]) for p in plans)
+        if removable <= need:
+            counts = [len(p[4]) for p in plans]
+        else:  # the same share of each mesh's removable vertices; the rounding remainder goes to the largest shares
+            shares = [len(p[4]) * need / removable for p in plans]
+            counts = [int(s) for s in shares]
+            for k in sorted(range(len(plans)), key=lambda k: shares[k] - counts[k], reverse=True)[:need - sum(counts)]:
+                counts[k] += 1
+        for (skin, slot, name, count, order), n in zip(plans, counts):
+            if not n:
+                continue
+            doc.edit_skin = skin
+            remove_vertices(doc, slot, name, set(order[:n]), record=False)
+            result.reduced.append((skin, slot, name, count, count - n))
+    finally:
+        doc.edit_skin = edit_skin
+        if progress:
+            progress(len(meshes), len(meshes))
+    result.after = total_vertices(doc)
+    return result
+
+
 # --- UV editing --------------------------------------------------------------------------
 
 def uv_mapper(doc: "Document", slot: str, name: str) -> Callable[[float, float], tuple[float, float]]:

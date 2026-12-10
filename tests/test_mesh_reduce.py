@@ -146,3 +146,72 @@ def test_properties_slider(qapp, arm):
     assert panel._reducer is None
     arm.undo()
     assert _count(arm) == total
+
+
+# --- the export option: a vertex budget for the whole skeleton ------------------------------------
+
+def _two_meshes(doc: Document) -> None:
+    """Add a second dense mesh and a region next to the arm fixture's mesh."""
+    doc.add_slot("lower", "hand", image="arm")
+    doc.set_attachment("hand", "arm", width=120, height=60)
+    mesh_ops.convert_to_mesh(doc, "hand", "arm", 6, 4)
+    mesh_ops.bind(doc, "hand", "arm", ["lower"])
+    doc.add_slot("root", "badge", image="arm")
+
+
+def test_total_vertices_counts_regions_and_meshes(arm):
+    _two_meshes(arm)
+    assert mesh_ops.total_vertices(arm) == _count(arm) + 35 + 4
+
+
+def test_optimize_meshes_reaches_the_limit_sharing_it_out(arm):
+    _two_meshes(arm)
+    before = mesh_ops.total_vertices(arm)
+    limit = before - 20
+    result = mesh_ops.optimize_meshes(arm, limit)
+    assert result.before == before and result.after == limit and result.reached
+    assert mesh_ops.total_vertices(arm) == limit
+    assert {r[1] for r in result.reduced} == {"arm", "hand"}, "every mesh gives up a share"
+    assert arm.validate()[0] == []
+
+
+def test_optimize_meshes_reports_an_unreachable_limit(arm):
+    _two_meshes(arm)
+    result = mesh_ops.optimize_meshes(arm, 10)
+    assert not result.reached and result.after > 10
+    assert _att(arm)["hull"] == 24, "outlines kept"
+    loose = mesh_ops.optimize_meshes(arm, 10, keep_outline=False)
+    assert loose.after < result.after
+
+
+def test_optimize_within_limit_changes_nothing(arm):
+    before = json.dumps(arm.data, sort_keys=True)
+    result = mesh_ops.optimize_meshes(arm, 100_000)
+    assert result.reached and not result.reduced
+    assert json.dumps(arm.data, sort_keys=True) == before
+
+
+def test_export_dialog_limits_vertices_and_keeps_the_project(qapp, arm, tmp_path):
+    from PySide6.QtCore import QSettings
+    from anim2d.editor.export_dialog import DataExport, ExportContext, ExportDialog
+    _two_meshes(arm)
+    project = json.dumps(arm.data, sort_keys=True)
+    total = mesh_ops.total_vertices(arm)
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    dlg = ExportDialog(ExportContext(arm, "wave", None, 0.0, project_name="hero", start_dir=str(tmp_path)),
+                       store=store)
+    assert f"{total:,} vertices" in dlg.vertex_note.text()
+    assert not dlg.max_vertices.isEnabled()
+    dlg.folder.setText(str(tmp_path / "data"))
+    dlg.optimize.setChecked(True)
+    dlg.max_vertices.setValue(total - 30)
+    limit = dlg.max_vertices.value()
+    out = dlg.run_export()[0]
+    exported = Document(json.loads(out.read_text(encoding="utf-8")))
+    assert mesh_ops.total_vertices(exported) <= limit
+    assert any("Optimize meshes" in w for w in dlg.warnings)
+    assert json.dumps(arm.data, sort_keys=True) == project, "the project keeps every vertex"
+    settings = dlg.data_settings()
+    assert (settings.optimize, settings.max_vertices, settings.keep_outline) == (True, limit, True)
+    assert DataExport(**{k: v for k, v in vars(settings).items() if k not in ("optimize", "max_vertices",
+                                                                              "keep_outline")}).optimize is False
