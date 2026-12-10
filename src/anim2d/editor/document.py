@@ -1940,7 +1940,16 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
             raise EditorError("Fix these before exporting:\n" + "\n".join(errors[:10]))
         if out_file.exists() and not overwrite:
             raise EditorError(f"{out_file.name} already exists")
+        if atlas is not None:  # always one page, both sides powers of two (1024x512, 2048x2048 …)
+            atlas = atlas_packer.export_settings(atlas)
         packed = self.pack_atlases(out_file.stem, atlas) if atlas is not None else None
+        requested = (atlas.scales or [(atlas.scale, "", "")]) if atlas is not None else []
+        for (name, result), (scale, _, _) in zip(packed or [], requested):
+            if result.scale < float(scale) - 1e-6:
+                page = result.pages[0].size if result.pages else (atlas.max_width, atlas.max_height)
+                warnings.append(f"Texture atlas {name}: images packed at {result.scale * 100:.0f}% instead of "
+                                f"{float(scale) * 100:.0f}% so they fit one {page[0]}x{page[1]} page (raise Max width "
+                                "/ height in Pack settings to keep them larger)")
         if packed is not None and not overwrite:  # every page of every scale, before anything is written
             for name, result in packed:
                 for file in result.files(out_file.parent / f"{name}{atlas.atlas_extension or '.atlas'}"):

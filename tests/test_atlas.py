@@ -196,3 +196,70 @@ def test_official_runtime_reads_the_atlas(tmp_path, settings):
                 ex, ey = _original_to_page(r, u * r.original_width, v * r.original_height)
                 assert att["uvs"][k] * pw == pytest.approx(ex, abs=0.02), (r.name, k)
                 assert att["uvs"][k + 1] * ph == pytest.approx(ey, abs=0.02), (r.name, k)
+
+
+def test_export_pages_have_power_of_two_sides(tmp_path):
+    from anim2d.formats.atlas import export_settings
+    rng = random.Random(3)
+    images = {f"part{i}": Image.new("RGBA", (rng.randint(30, 300), rng.randint(20, 120)), (200, 40, 40, 255))
+              for i in range(12)}
+    s = export_settings(PackSettings(max_width=2000, max_height=1000, power_of_two=False, square=False))
+    assert (s.power_of_two, s.square, s.max_width, s.max_height) == (True, False, 1024, 512)
+    for page in pack(images, "hero", s).pages:
+        w, h = page.size
+        assert w & (w - 1) == 0 and h & (h - 1) == 0 and w <= 1024 and h <= 512
+    square = export_settings(PackSettings(max_width=1024, max_height=512, square=True))
+    assert (square.max_width, square.max_height) == (512, 512), "square pages stay within both maximums"
+    for page in pack(images, "hero", square).pages:
+        assert page.size[0] == page.size[1] <= 512
+
+
+def test_skeleton_export_writes_power_of_two_pages(tmp_path):
+    from anim2d.editor.document import Document
+    images = tmp_path / "images"
+    images.mkdir()
+    Image.new("RGBA", (300, 90), (10, 200, 10, 255)).save(images / "arm.png")
+    Image.new("RGBA", (120, 140), (10, 10, 200, 255)).save(images / "head.png")
+    doc = Document(images_dir=images)
+    doc.add_slot("root", "arm", "arm")
+    doc.add_slot("root", "head", "head")
+    out = tmp_path / "out" / "hero.json"
+    out.parent.mkdir()
+    doc.export_spine_json(out, atlas=PackSettings(power_of_two=False, square=False))
+    with Image.open(out.with_suffix(".png")) as page:
+        w, h = page.size
+    assert w & (w - 1) == 0 and h & (h - 1) == 0 and w != h, "each side a power of two, not squared"
+    assert f"size: {w},{h}" in out.with_suffix(".atlas").read_text(encoding="utf-8")
+
+
+def test_export_packs_one_page_scaling_down_only_as_needed():
+    from anim2d.formats.atlas import export_settings
+    rng = random.Random(7)
+    images = {f"part{i}": Image.new("RGBA", (rng.randint(120, 400), rng.randint(120, 400)), (90, 160, 200, 255))
+              for i in range(30)}
+    roomy = pack(images, "hero", export_settings(PackSettings(max_width=4096, max_height=4096)))
+    assert len(roomy.pages) == 1 and roomy.scale == 1.0, "fits at full size: not scaled"
+    tight = pack(images, "hero", export_settings(PackSettings(max_width=1024, max_height=1024)))
+    assert len(tight.pages) == 1 and tight.pages[0].size == (1024, 1024)
+    assert 0.3 < tight.scale < 1.0
+    used = sum((r.width + 4) * (r.height + 4) for r in tight.regions)
+    assert used / (1024 * 1024) > 0.75, "scaled to fill the page, not just to fit somewhere on it"
+    assert pack(images, "hero", PackSettings(max_width=1024, max_height=1024)).pages[1:], "plain packing: pages"
+
+
+def test_skeleton_export_notes_the_scale_used(tmp_path):
+    from anim2d.editor.document import Document
+    images = tmp_path / "images"
+    images.mkdir()
+    for i in range(6):
+        Image.new("RGBA", (200, 200), (200, 40 * i, 40, 255)).save(images / f"p{i}.png")
+    doc = Document(images_dir=images)
+    for i in range(6):
+        doc.add_slot("root", f"s{i}", f"p{i}")
+    out = tmp_path / "out" / "hero.json"
+    out.parent.mkdir()
+    warnings = doc.export_spine_json(out, atlas=PackSettings(max_width=256, max_height=256))
+    assert not out.with_name("hero_2.png").exists(), "one PNG"
+    with Image.open(out.with_suffix(".png")) as page:
+        assert page.size == (256, 256)
+    assert any("images packed at" in w and "256x256" in w for w in warnings)

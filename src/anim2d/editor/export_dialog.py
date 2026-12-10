@@ -214,12 +214,14 @@ class ExportDialog(QDialog):
         self.max_vertices.setSingleStep(500)
         self.max_vertices.setValue(3000)
         self.max_vertices.setGroupSeparatorShown(True)
+        self.max_vertices.setFixedWidth(110)
         self.keep_outline = QCheckBox("Keep outlines")
         self.keep_outline.setToolTip("Only remove vertices inside meshes, so silhouettes stay exactly the same")
         self.vertex_note = QLabel()
         self.vertex_note.setStyleSheet("color: #a9a9a9;")
         self.optimize.toggled.connect(self._sync_vertices)
         self.max_vertices.valueChanged.connect(self._sync_vertices)
+        self.keep_outline.toggled.connect(self._sync_vertices)
         form.addRow("Output folder:", self.folder)
         form.addRow("Extension:", row(self.extension))
         form.addRow("Format:", self.format_row)
@@ -227,7 +229,8 @@ class ExportDialog(QDialog):
         form.addRow("Output:", row(self.nonessential, 12, self.cleanup))
         form.addRow("", row(self.show_warnings))
         form.addRow("Texture atlas:", row(self.data_pack, 12, pack_settings))
-        form.addRow("Optimize meshes:", row(self.optimize, 6, self.max_vertices, 12, self.keep_outline))
+        form.addRow("Optimize meshes:", row(self.optimize, 6, self.max_vertices))
+        form.addRow("", row(self.keep_outline))
         form.addRow("", self.vertex_note)
         self.data_note = QLabel()
         self.data_note.setWordWrap(True)
@@ -265,6 +268,10 @@ class ExportDialog(QDialog):
         if on:
             limit = self.max_vertices.value()
             text += " (already within the limit)" if total <= limit else f"; the export keeps at most {limit:,}"
+            outline = mesh_ops.outline_vertices(self.ctx.doc)
+            if total > limit and self.keep_outline.isChecked() and outline > limit:
+                text += (f".\n{outline:,} of them are on outlines, which Keep outlines leaves: untick it to go below "
+                         f"{outline:,} (outline corners are only removed where no visible pixels are cut)")
         self.vertex_note.setText(text + ".")
 
     def data_settings(self) -> DataExport:
@@ -658,7 +665,7 @@ class ExportDialog(QDialog):
     def _edit_pack(self, key: str) -> None:
         current = self._pack.get(key)
         settings = PackSettings.from_dict(current) if current else load_settings(self.store)
-        dialog = TexturePackerSettingsDialog(settings, self)
+        dialog = TexturePackerSettingsDialog(settings, self, export=True)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._pack[key] = dialog.settings().to_dict()
 

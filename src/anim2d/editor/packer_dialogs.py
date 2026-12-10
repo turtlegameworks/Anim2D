@@ -35,7 +35,9 @@ def load_settings(store: QSettings | None, key: str = "packer/settings") -> pack
 
 
 class TexturePackerSettingsDialog(QDialog):
-    def __init__(self, settings: packer.PackSettings | None = None, parent=None):
+    def __init__(self, settings: packer.PackSettings | None = None, parent=None, export: bool = False):
+        """export: settings for an export, whose pages always have power-of-two sides (Power of two is
+        shown on and locked)."""
         super().__init__(parent)
         self.setWindowTitle("Texture Packer Settings")
         s = settings or spine_defaults()
@@ -82,12 +84,24 @@ class TexturePackerSettingsDialog(QDialog):
         self.pot = check("Power of two", s.power_of_two)
         self.div4 = check("Divisible by 4", s.divisible_by_4)
         self.square = check("Square", s.square)
+        if export:
+            self.pot.setChecked(True)
+            self.pot.setEnabled(False)
+            self.pot.setToolTip("Exports always write pages whose sides are powers of two (512x512, 1024x512, "
+                                "2048x2048 …). Tick Square to make them square too.")
         pages = QFormLayout()
         pages.addRow("Min width:", self.min_width)
         pages.addRow("Min height:", self.min_height)
         pages.addRow("Max width:", self.max_width)
         pages.addRow("Max height:", self.max_height)
         pages.addRow(row(self.pot, self.div4, self.square))
+        if export:
+            one_page = QLabel("Exports always write one page (one PNG). Max width × height is that page: images "
+                              "that don't fit it are scaled down just enough to fill it, so a smaller page means "
+                              "smaller images and less empty space.")
+            one_page.setWordWrap(True)
+            one_page.setStyleSheet("color: #a9a9a9;")
+            pages.addRow(one_page)
         # Runtime
         self.filter_min = combo(packer.FILTERS, s.filter_min)
         self.filter_mag = combo(packer.FILTERS, s.filter_mag)

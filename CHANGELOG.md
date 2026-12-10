@@ -32,6 +32,11 @@ A Maya-style Graph editor, box selection in the viewport, and the Fire Eruption 
 
 ### Changed
 
+* Exported texture atlas pages (File → Export with **Pack**, packed PNG / JPEG frames, Export for game engine, the
+  Unity bridge) are always **one page** (one PNG) with power-of-two sides: 512×512, 1024×512, 2048×2048 and so on
+  (**Square** in Pack settings makes it square too). Max width × height is that page: images that don't fit it are
+  scaled down just enough to fill it, and the export says by how much. A maximum that isn't a power of two is
+  rounded down to one. The standalone Texture Packer keeps its own choices.
 * In the Graph, dragging a key moves it with the Move or Scale tool instead of only changing its value.
 * Delete with the Graph focused deletes the selected keys, never the selected bone or slot.
 * Mesh triangulation (adding or deleting vertices, Re-triangulate, Trace) is about twice as fast on large
@@ -39,6 +44,10 @@ A Maya-style Graph editor, box selection in the viewport, and the Fire Eruption 
 
 ### Fixed
 
+* Reducing vertices with **Keep outline(s)** off no longer cuts visible parts of an image away: an outline
+  corner is only removed where the piece it cuts off is transparent. Before, 4-corner meshes (common in Spine
+  exports) became triangles that hid half the image, such as half of a face. The Export window now also says when
+  Keep outlines stops the limit from being reached, because every vertex left is on an outline.
 * Deleting mesh vertices no longer shifts the vertices that stay by a pixel or so in animated poses (weighted
   meshes with deform keys): their stored data is now copied as is instead of being re-encoded.
 

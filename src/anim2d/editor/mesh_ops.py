@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 
 from ..preview.mesh import Influence, encode_key, encode_weighted, key_offsets, parse_vertices
 from ..preview.triangulate import TriangulationError, barycentric, triangulate
@@ -587,13 +587,42 @@ def _segment_error(poses: list[list[tuple[float, float]]], v: int, a: int, b: in
     return max(_segment_distance(pose[v], pose[a], pose[b])[0] for pose in poses)
 
 
+_ALPHA_CUT = 16  # pixels more opaque than this must stay inside a reduced outline
+
+
+def _image_alpha(doc: "Document", att: dict[str, Any]) -> Image.Image | None:
+    file = doc.image_file(att.get("path", ""))
+    if file is None:
+        return None
+    with Image.open(file) as img:
+        return img.convert("RGBA").getchannel("A")
+
+
+def _cuts_pixels(alpha: Image.Image | None, a: tuple[float, float], v: tuple[float, float],
+                 b: tuple[float, float]) -> bool:
+    """Whether the triangle a-v-b (image pixels) holds visible pixels, which removing outline vertex v between
+    a and b would cut off the image. Without the image, assume it does."""
+    if alpha is None:
+        return True
+    xs, ys = (a[0], v[0], b[0]), (a[1], v[1], b[1])
+    x0, y0 = max(0, math.floor(min(xs))), max(0, math.floor(min(ys)))
+    x1, y1 = min(alpha.width, math.ceil(max(xs)) + 1), min(alpha.height, math.ceil(max(ys)) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    mask = Image.new("L", (x1 - x0, y1 - y0), 0)
+    ImageDraw.Draw(mask).polygon([(x - x0, y - y0) for x, y in (a, v, b)], fill=255)
+    opaque = alpha.crop((x0, y0, x1, y1)).point(lambda value: 255 if value > _ALPHA_CUT else 0)
+    return ImageChops.multiply(opaque, mask).getbbox() is not None
+
+
 def reduction_order(doc: "Document", slot: str, name: str, keep_outline: bool = True) -> list[int]:
     """Vertex indices in the order to remove them, least visible first.
 
     A vertex costs little to remove when the mesh around it only moves, turns or stretches evenly in every
     pose of every animation (bones and deform keys), and its neighbours rebuild it. Vertices where the mesh
     bends (between bones, at deform keys) come last. Outline vertices are kept unless keep_outline is False;
-    then they cost how far the outline would move. Vertices are removed in rounds, a few non-neighbouring
+    then they cost how far the outline would move, and one goes only where the corner it cuts off the image is
+    transparent (removing it never hides visible pixels). Vertices are removed in rounds, a few non-neighbouring
     ones at a time, rescoring the thinner mesh after each round."""
     from ..preview.triangulate import hull_is_simple
     model = load_model(doc, slot, name)
@@ -607,6 +636,20 @@ def reduction_order(doc: "Document", slot: str, name: str, keep_outline: bool = 
     carried = [0.0] * count  # error of removed vertices, handed to their neighbours
     blocked: set[int] = set()  # outline vertices whose removal would make the outline cross itself
     order: list[int] = []
+    alpha = _image_alpha(doc, att) if not keep_outline else None
+    cuts: dict[tuple[int, int, int], bool] = {}
+
+    def cuts_image(a: int, v: int, b: int) -> bool:
+        """Removing outline vertex v (between a and b) hides visible pixels: it is a convex corner and the
+        triangle it takes away holds opaque pixels. Removing a concave corner only adds transparent area."""
+        key = (a, v, b)
+        if key not in cuts:
+            hull = [pixels[i] for i in alive_hull]
+            area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(hull, hull[1:] + hull[:1]))
+            (ax, ay), (vx, vy), (bx, by) = pixels[a], pixels[v], pixels[b]
+            turn = (vx - ax) * (by - vy) - (vy - ay) * (bx - vx)
+            cuts[key] = turn * area > 0 and _cuts_pixels(alpha, pixels[a], pixels[v], pixels[b])
+        return cuts[key]
     while True:
         alive = alive_hull + alive_inner
         try:
@@ -631,6 +674,8 @@ def reduction_order(doc: "Document", slot: str, name: str, keep_outline: bool = 
                 if v in blocked:
                     continue
                 a, b = alive_hull[k - 1], alive_hull[(k + 1) % len(alive_hull)]
+                if cuts_image(a, v, b):
+                    continue
                 spacing = (math.dist(poses[0][v], poses[0][a]) + math.dist(poses[0][v], poses[0][b])) / 2
                 err = _segment_error(poses, v, a, b) + carried[v]
                 scores.append((err + _DENSITY * spacing, v, err))
@@ -756,6 +801,14 @@ def total_vertices(doc: "Document") -> int:
     """Vertices the runtime draws: every region (4) and mesh of every skin."""
     return sum(_attachment_vertices(att) for skin in doc.data["skins"]
                for atts in skin.get("attachments", {}).values() for att in atts.values())
+
+
+def outline_vertices(doc: "Document") -> int:
+    """Vertices total_vertices counts that sit on an outline: every region corner and every mesh hull vertex.
+    Keep outlines leaves them all, so the export cannot go below this count with it on."""
+    return sum(4 if att.get("type", "region") == "region" else min(int(att.get("hull") or 0), _attachment_vertices(att))
+               for skin in doc.data["skins"] for atts in skin.get("attachments", {}).values() for att in atts.values()
+               if _attachment_vertices(att))
 
 
 def optimize_meshes(doc: "Document", limit: int, keep_outline: bool = True,

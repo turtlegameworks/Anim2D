@@ -688,7 +688,7 @@ def export_media(doc: Document, s: MediaExport, animation: str | None, skin: str
         elif s.kind == "mp4":
             write_mp4(frames, files[0], s)
         elif s.pack:
-            settings = atlas_packer.PackSettings.from_dict(s.pack_settings)
+            settings = atlas_packer.export_settings(atlas_packer.PackSettings.from_dict(s.pack_settings))
             if s.kind == "jpeg":
                 settings.output_format = "jpg"
                 settings.jpeg_quality = s.jpeg_quality

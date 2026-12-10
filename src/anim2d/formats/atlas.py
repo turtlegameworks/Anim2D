@@ -68,6 +68,7 @@ class PackSettings:
     use_indexes: bool = False  # name_3 -> region "name" with index 3
     debug: bool = False  # outline the regions on the pages
     fast: bool = False  # one packing pass instead of trying several heuristics
+    one_page: bool = False  # everything on one page: images scaled down (never up) as little as needed to fit
     limit_memory: bool = True  # pages are written one at a time (they are small; kept for Spine parity)
 
     @property
@@ -127,6 +128,7 @@ class PackResult:
     page_names: list[str] = field(default_factory=list)
     regions: list[PackedRegion] = field(default_factory=list)
     settings: PackSettings = field(default_factory=PackSettings)
+    scale: float = 1.0  # the scale the images were packed at (one_page may lower it)
 
     def atlas_text(self) -> str:
         lines: list[str] = []
@@ -227,6 +229,26 @@ def _pot(v: int) -> int:
     while p < v:
         p <<= 1
     return p
+
+
+def _pot_floor(v: int) -> int:
+    p = 1
+    while p * 2 <= v:
+        p <<= 1
+    return p
+
+
+def export_settings(settings: PackSettings) -> PackSettings:
+    """The settings an export packs with: one page (one PNG), both sides a power of two (512x512, 1024x512,
+    2048x2048 …), as game engines and GPUs like them; Square still makes it square. The maximum page size is
+    rounded down to powers of two so the page stays within it, and images that do not fit it at the chosen
+    scale are scaled down as little as needed (PackResult.scale says how much)."""
+    from dataclasses import replace
+    width = max(16, _pot_floor(max(1, int(settings.max_width))))
+    height = max(16, _pot_floor(max(1, int(settings.max_height))))
+    if settings.square:  # a square page must fit both maximums
+        width = height = min(width, height)
+    return replace(settings, power_of_two=True, one_page=True, max_width=width, max_height=height)
 
 
 def _premultiply(image: Image.Image) -> Image.Image:
@@ -381,7 +403,7 @@ def _pack_scale(images: dict[str, Image.Image], name: str, s: PackSettings, scal
         if not (w <= s.max_width and h <= s.max_height or s.rotation and h <= s.max_width and w <= s.max_height):
             raise PackError(f"'{region_name}' ({crop.width}x{crop.height}) does not fit a "
                             f"{s.max_width}x{s.max_height} page")
-    result = PackResult(settings=s)
+    result = PackResult(settings=s, scale=scale)
     if not unique:
         return result
     unique.sort(key=lambda p: (-max(p[1].width, p[1].height), -p[1].width * p[1].height, p[0]))
@@ -422,16 +444,47 @@ def _pack_scale(images: dict[str, Image.Image], name: str, s: PackSettings, scal
     return result
 
 
+def _one_page(images: dict[str, Image.Image], name: str, s: PackSettings, scale: float,
+              resample: str) -> PackResult:
+    """Pack onto a single page: at `scale` when everything fits the maximum page size, otherwise at the largest
+    smaller scale that fits (found by halving the interval), so the images fill the page as fully as they can."""
+    def attempt(at: float) -> PackResult | None:
+        try:
+            result = _pack_scale(images, name, s, at, resample)
+        except PackError as exc:
+            if "does not fit" in str(exc):
+                return None
+            raise
+        return result if len(result.pages) <= 1 else None
+
+    best = attempt(scale)
+    if best is None:
+        low, high = 0.01, scale
+        while high - low > max(0.002, scale * 0.004):
+            middle = (low + high) / 2
+            found = attempt(middle)
+            if found is None:
+                high = middle
+            else:
+                low, best = middle, found
+        if best is None:
+            raise PackError(f"the images do not fit one {s.max_width}x{s.max_height} page even at 1% scale")
+    return best
+
+
 def pack(images: dict[str, Image.Image], name: str, settings: PackSettings | None = None) -> PackResult:
     """images: region name (the attachment path, e.g. 'parts/arm') -> image. name: page file stem."""
     s = settings or PackSettings()
+    if s.one_page:
+        return _one_page(images, name, s, s.scale, s.resample)
     return _pack_scale(images, name, s, s.scale, s.resample)
 
 
 def pack_all(images: dict[str, Image.Image], name: str, settings: PackSettings) -> list[tuple[str, PackResult]]:
     """One atlas per entry of settings.scales (or the single scale): [(atlas name, result)]."""
     scales = settings.scales or [(settings.scale, "", settings.resample)]
-    return [(f"{name}{suffix}", _pack_scale(images, f"{name}{suffix}", settings, float(scale), resample))
+    packer = _one_page if settings.one_page else _pack_scale
+    return [(f"{name}{suffix}", packer(images, f"{name}{suffix}", settings, float(scale), resample))
             for scale, suffix, resample in scales]
 
 

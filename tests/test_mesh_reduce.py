@@ -215,3 +215,52 @@ def test_export_dialog_limits_vertices_and_keeps_the_project(qapp, arm, tmp_path
     assert (settings.optimize, settings.max_vertices, settings.keep_outline) == (True, limit, True)
     assert DataExport(**{k: v for k, v in vars(settings).items() if k not in ("optimize", "max_vertices",
                                                                               "keep_outline")}).optimize is False
+
+
+def _uv_area(att) -> float:
+    uv, tri = att["uvs"], att["triangles"]
+    total = 0.0
+    for i in range(0, len(tri), 3):
+        (ax, ay), (bx, by), (cx, cy) = [(uv[2 * k], uv[2 * k + 1]) for k in tri[i:i + 3]]
+        total += abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
+    return total
+
+
+@pytest.mark.parametrize("cols,rows", [(1, 1), (6, 3)])
+def test_outline_reduction_never_cuts_visible_pixels(tmp_path, cols, rows):
+    """An image opaque to its edges (a Spine quad mesh): removing outline vertices may straighten edges but never
+    cut a corner off, so the mesh still covers the whole image."""
+    from PIL import Image
+    images = tmp_path / "images"
+    images.mkdir()
+    Image.new("RGBA", (100, 60), (200, 120, 40, 255)).save(images / "solid.png")
+    doc = Document(images_dir=images)
+    doc.add_slot("root", "s", image="solid")
+    mesh_ops.convert_to_mesh(doc, "s", "solid", cols, rows)
+    order = mesh_ops.reduction_order(doc, "s", "solid", keep_outline=False)
+    if cols == 1:
+        assert order == [], "a 4-corner mesh over an opaque image keeps every corner"
+    else:
+        mesh_ops.remove_vertices(doc, "s", "solid", set(order))
+    assert _uv_area(doc.attachments("s")["solid"]) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_outline_reduction_trims_transparent_corners(arm):
+    """The fixture's image is a round dot: outline corners over transparent pixels can go."""
+    order = mesh_ops.reduction_order(arm, "arm", "arm", keep_outline=False)
+    hull = _att(arm)["hull"]
+    assert any(v < hull for v in order)
+
+
+def test_export_dialog_says_when_keep_outlines_blocks_the_limit(qapp, arm, tmp_path):
+    from PySide6.QtCore import QSettings
+    from anim2d.editor.export_dialog import ExportContext, ExportDialog
+    outline = mesh_ops.outline_vertices(arm)
+    assert outline == _att(arm)["hull"]
+    store = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    dlg = ExportDialog(ExportContext(arm, "wave", None, 0.0, project_name="hero", start_dir=str(tmp_path)), store=store)
+    dlg.optimize.setChecked(True)
+    dlg.max_vertices.setValue(outline - 5)
+    assert "untick it" in dlg.vertex_note.text()
+    dlg.keep_outline.setChecked(False)
+    assert "untick it" not in dlg.vertex_note.text()
