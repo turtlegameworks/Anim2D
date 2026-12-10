@@ -64,6 +64,48 @@ class DataExport:
     warnings: bool = True
     pack: bool = False
     pack_settings: dict[str, Any] = field(default_factory=dict)
+    optimize: bool = False  # reduce mesh vertices in the exported data (the project keeps them)
+    max_vertices: int = 3000
+    keep_outline: bool = True
+
+
+def optimized_copy(doc: Document, limit: int, keep_outline: bool = True,
+                   parent: QWidget | None = None) -> tuple[Document, list[str]]:
+    """A copy of the document with its meshes reduced to at most `limit` vertices in total, for export,
+    and notes on what was done. The document itself is not touched. With a parent, shows progress."""
+    from PySide6.QtWidgets import QApplication, QProgressDialog
+    from . import mesh_ops
+    if mesh_ops.total_vertices(doc) <= limit:
+        return doc, []
+    copy = Document(json.loads(json.dumps(doc.data)), images_dir=doc.images_dir, path=doc.path)
+    copy.edit_skin = doc.edit_skin
+    bar = None
+    if parent is not None:
+        bar = QProgressDialog("Optimizing meshes…", "", 0, 1, parent)
+        bar.setWindowTitle("Export")
+        bar.setCancelButton(None)
+        bar.setMinimumDuration(300)
+        bar.setWindowModality(Qt.WindowModality.WindowModal)
+
+    def step(done: int, total: int) -> None:
+        if bar is not None:
+            bar.setMaximum(max(1, total))
+            bar.setValue(done)
+            QApplication.processEvents()
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        result = mesh_ops.optimize_meshes(copy, limit, keep_outline, progress=step)
+    finally:
+        QApplication.restoreOverrideCursor()
+        if bar is not None:
+            bar.close()
+    notes = [f"Optimize meshes: {result.before:,} → {result.after:,} vertices "
+             f"({len(result.reduced)} mesh(es) reduced; the project is unchanged)"]
+    if not result.reached:
+        notes.append(f"Could not reach {limit:,} vertices without removing outline vertices or whole regions"
+                     + (" (turn off Keep outlines to go further)" if keep_outline else ""))
+    notes += [f"Mesh kept as is: {k}" for k in result.kept]
+    return copy, notes
 
 
 class ExportDialog(QDialog):
@@ -163,6 +205,21 @@ class ExportDialog(QDialog):
         pack_settings = QPushButton("Pack settings…")
         pack_settings.clicked.connect(lambda: self._edit_pack("data"))
         self.format_row = row(self.text_format, 12, self.pretty)
+        self.optimize = QCheckBox("Limit vertices to")
+        self.optimize.setToolTip("Remove the least visible mesh vertices from the exported data until the whole "
+                                 "skeleton has at most this many (regions count 4). Your project keeps every "
+                                 "vertex; weights and deform keys of the vertices that stay are kept.")
+        self.max_vertices = QSpinBox()
+        self.max_vertices.setRange(10, 1_000_000)
+        self.max_vertices.setSingleStep(500)
+        self.max_vertices.setValue(3000)
+        self.max_vertices.setGroupSeparatorShown(True)
+        self.keep_outline = QCheckBox("Keep outlines")
+        self.keep_outline.setToolTip("Only remove vertices inside meshes, so silhouettes stay exactly the same")
+        self.vertex_note = QLabel()
+        self.vertex_note.setStyleSheet("color: #a9a9a9;")
+        self.optimize.toggled.connect(self._sync_vertices)
+        self.max_vertices.valueChanged.connect(self._sync_vertices)
         form.addRow("Output folder:", self.folder)
         form.addRow("Extension:", row(self.extension))
         form.addRow("Format:", self.format_row)
@@ -170,6 +227,8 @@ class ExportDialog(QDialog):
         form.addRow("Output:", row(self.nonessential, 12, self.cleanup))
         form.addRow("", row(self.show_warnings))
         form.addRow("Texture atlas:", row(self.data_pack, 12, pack_settings))
+        form.addRow("Optimize meshes:", row(self.optimize, 6, self.max_vertices, 12, self.keep_outline))
+        form.addRow("", self.vertex_note)
         self.data_note = QLabel()
         self.data_note.setWordWrap(True)
         self.data_note.setStyleSheet("color: #a9a9a9;")
@@ -196,12 +255,25 @@ class ExportDialog(QDialog):
             notes.append("Binary (.skel) is Spine 4.0: smaller and faster to load.")
         self.data_note.setText(" ".join(notes))
 
+    def _sync_vertices(self) -> None:
+        from . import mesh_ops
+        total = mesh_ops.total_vertices(self.ctx.doc)
+        on = self.optimize.isChecked()
+        self.max_vertices.setEnabled(on)
+        self.keep_outline.setEnabled(on)
+        text = f"The skeleton has {total:,} vertices"
+        if on:
+            limit = self.max_vertices.value()
+            text += " (already within the limit)" if total <= limit else f"; the export keeps at most {limit:,}"
+        self.vertex_note.setText(text + ".")
+
     def data_settings(self) -> DataExport:
         return DataExport(self.folder.text(), self.extension.text().strip() or KINDS[self.kind or "json"][2],
                           self.text_format.currentIndex() == 1, self.pretty.isChecked(),
                           str(self.version.currentData()), self.nonessential.isChecked(), self.cleanup.isChecked(),
                           self.show_warnings.isChecked(), self.data_pack.isChecked(),
-                          dict(self._pack.get("data") or load_settings(self.store).to_dict()))
+                          dict(self._pack.get("data") or load_settings(self.store).to_dict()),
+                          self.optimize.isChecked(), self.max_vertices.value(), self.keep_outline.isChecked())
 
     def set_data(self, d: DataExport) -> None:
         self.folder.setText(d.folder)
@@ -215,6 +287,10 @@ class ExportDialog(QDialog):
         self.data_pack.setChecked(d.pack)
         if d.pack_settings:
             self._pack["data"] = dict(d.pack_settings)
+        self.optimize.setChecked(d.optimize)
+        self.max_vertices.setValue(d.max_vertices)
+        self.keep_outline.setChecked(d.keep_outline)
+        self._sync_vertices()
         self._sync_data()
 
     # --- media page -----------------------------------------------------------------------
@@ -607,7 +683,10 @@ class ExportDialog(QDialog):
                 raise EditorError("Choose the output folder")
             out = Path(d.folder) / f"{self.ctx.project_name}{d.extension}"
             pack = PackSettings.from_dict(d.pack_settings) if d.pack else None
-            warnings = doc.export_spine_json(out, d.version, overwrite=overwrite, binary=self.kind == "binary",
+            notes: list[str] = []
+            if d.optimize:
+                doc, notes = optimized_copy(doc, d.max_vertices, d.keep_outline, self if self.isVisible() else None)
+            warnings = notes + doc.export_spine_json(out, d.version, overwrite=overwrite, binary=self.kind == "binary",
                                              atlas=pack, nonessential=d.nonessential, pretty=d.pretty,
                                              cleanup=d.cleanup, javascript=d.javascript)
             self.warnings = warnings if d.warnings else []

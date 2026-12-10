@@ -170,13 +170,7 @@ def store_model(doc: "Document", slot: str, name: str, model: MeshModel, retrian
     world = _setup_world(doc)
     bone_worlds = [world[b["name"]] for b in doc.bones]
     slot_world = world[doc.slot(slot)["bone"]]
-    triangles = model.triangles
-    if retriangulate:
-        w, h = _image_size(doc, att)
-        try:
-            triangles = [v for t in triangulate([(u * w, v * h) for u, v in model.uvs], model.hull) for v in t]
-        except TriangulationError as exc:
-            raise EditorError(f"Cannot triangulate the mesh: {exc}") from None
+    triangles = _triangles_for(doc, att, model.uvs, model.hull) if retriangulate else model.triangles
     if model.weights is None:
         vertices = [_r(v) for x, y in model.positions
                     for v in affine.apply(affine.invert(slot_world), x, y)]
@@ -469,31 +463,58 @@ def add_vertex(doc: "Document", slot: str, name: str, point: tuple[float, float]
     return at
 
 
+def _triangles_for(doc: "Document", att: dict[str, Any], uvs: list[tuple[float, float]], hull: int) -> list[int]:
+    """Triangulate in image pixels (UV space), hull vertices first."""
+    w, h = _image_size(doc, att)
+    try:
+        return [v for t in triangulate([(u * w, v * h) for u, v in uvs], hull) for v in t]
+    except TriangulationError as exc:
+        raise EditorError(f"Cannot triangulate the mesh: {exc}") from None
+
+
 def remove_vertices(doc: "Document", slot: str, name: str, indices: set[int], record: bool = True) -> None:
-    model = load_model(doc, slot, name)
+    """Delete vertices and re-triangulate. The stored data of the vertices that stay (bone-space
+    positions, weights, deform offsets) is copied as is, so they pose exactly as before."""
+    att = _mesh(doc, slot, name)
+    mesh = parse_vertices(att)
     if not indices:
         return
-    if any(not 0 <= i < len(model.positions) for i in indices):
+    if any(not 0 <= i < mesh.count for i in indices):
         raise EditorError("Some selected vertices do not exist")
-    hull_left = model.hull - sum(1 for i in indices if i < model.hull)
+    hull = int(att.get("hull", mesh.count))
+    hull_left = hull - sum(1 for i in indices if i < hull)
     if hull_left < 3:
         raise EditorError("A mesh outline needs at least 3 vertices")
-    keep = [i for i in range(len(model.positions)) if i not in indices]
-    model.positions = [model.positions[i] for i in keep]
-    model.uvs = [model.uvs[i] for i in keep]
-    if model.weights is not None:
-        model.weights = [model.weights[i] for i in keep]
-    model.keys = [(k, [d[i] for i in keep]) for k, d in model.keys]
-    model.hull = hull_left
+    keep = [i for i in range(mesh.count) if i not in indices]
+    raw = att["vertices"]
+    chunks, sizes, f = [], [], 0  # each vertex's slice of "vertices", and its number of deform offsets
+    for i in range(mesh.count):
+        n = int(raw[f]) if mesh.weighted else 0
+        width = 1 + 4 * n if mesh.weighted else 2
+        chunks.append(raw[f:f + width])
+        sizes.append(2 * n if mesh.weighted else 2)
+        f += width
+    starts = [0]
+    for n in sizes[:-1]:
+        starts.append(starts[-1] + n)
+    uvs = [(att["uvs"][2 * i], att["uvs"][2 * i + 1]) for i in keep]
+    triangles = _triangles_for(doc, att, uvs, hull_left)
+    keys = [k for _, ks in _deform_keys(doc, slot, name) for k in ks]
+    encoded = []
+    for key in keys:
+        offsets = key_offsets(key, mesh.deform_length)
+        encoded.append(encode_key([v for i in keep for v in offsets[starts[i]:starts[i] + sizes[i]]]))
     if record:
         doc.checkpoint(f"Delete vertices of {name}")
-    try:
-        store_model(doc, slot, name, model, retriangulate=True)
-    except EditorError:
-        if record:
-            doc.undo()
-            doc._redo.clear()
-        raise
+    att["vertices"] = [v for i in keep for v in chunks[i]]
+    att["uvs"] = [v for uv in uvs for v in uv]
+    att["triangles"] = triangles
+    att["hull"] = hull_left
+    att["edges"] = [v for i in range(hull_left) for v in (i * 2, ((i + 1) % hull_left) * 2)]
+    for key, offsets in zip(keys, encoded):
+        for f in ("offset", "vertices"):
+            key.pop(f, None)
+        key.update(offsets)
     doc.notify()
 
 
@@ -509,6 +530,286 @@ def retriangulate(doc: "Document", slot: str, name: str, record: bool = True) ->
             doc._redo.clear()
         raise
     doc.notify()
+
+
+# --- reducing the vertex count ---------------------------------------------------------------
+
+REDUCE_SAMPLES = 8  # poses sampled per animation when scoring vertices
+_DENSITY = 0.05     # weight of the "short edges" tie-break, so rigid areas thin out evenly
+
+
+def _mesh_poses(doc: "Document", slot: str, name: str) -> list[list[tuple[float, float]]]:
+    """World vertex positions of the mesh across every animation (sampled times plus its deform key times)."""
+    poses = []
+    for anim in doc.data["animations"]:
+        duration = doc.animation_duration(anim)
+        times = {round(duration * i / (REDUCE_SAMPLES - 1), 4) for i in range(REDUCE_SAMPLES)} if duration > 0 else {0.0}
+        keys = doc.data["animations"][anim].get("deform", {}).get(doc.edit_skin, {}).get(slot, {}).get(name) or []
+        times |= {float(k.get("time", 0)) for k in keys}
+        for t in sorted(times):
+            try:
+                poses.append(vertex_world(doc, slot, name, anim, t))
+            except (KeyError, ValueError, IndexError):
+                break  # the animation shows another attachment here, or the pose cannot be evaluated
+    return poses
+
+
+def _affine_fit_error(src: list[tuple[float, float]], dst: list[tuple[float, float]],
+                      p: tuple[float, float], q: tuple[float, float]) -> float:
+    """How far q is from where the best-fit affine map src->dst sends p (0 when the area just moves,
+    turns or stretches evenly; large where the mesh bends)."""
+    n = len(src)
+    sx = [a[0] - p[0] for a in src]
+    sy = [a[1] - p[1] for a in src]
+    # normal equations of [x y 1] * M = dst, in coordinates centred on p
+    a11 = sum(x * x for x in sx); a12 = sum(x * y for x, y in zip(sx, sy)); a13 = sum(sx)  # noqa: E702
+    a22 = sum(y * y for y in sy); a23 = sum(sy); a33 = float(n)  # noqa: E702
+    det = a11 * (a22 * a33 - a23 * a23) - a12 * (a12 * a33 - a23 * a13) + a13 * (a12 * a23 - a22 * a13)
+    if abs(det) < 1e-9 * max(1.0, a11 + a22) ** 2:
+        mx, my = sum(d[0] for d in dst) / n, sum(d[1] for d in dst) / n
+        cx, cy = sum(a[0] for a in src) / n, sum(a[1] for a in src) / n
+        return math.hypot(q[0] - (mx + p[0] - cx), q[1] - (my + p[1] - cy))
+    # only the constant term matters (p sits at the origin): third row of the inverse times the right side
+    c1 = a12 * a23 - a22 * a13
+    c2 = -(a11 * a23 - a12 * a13)
+    c3 = a11 * a22 - a12 * a12
+    out = []
+    for k in (0, 1):
+        b1 = sum(x * d[k] for x, d in zip(sx, dst))
+        b2 = sum(y * d[k] for y, d in zip(sy, dst))
+        b3 = sum(d[k] for d in dst)
+        out.append((c1 * b1 + c2 * b2 + c3 * b3) / det)
+    return math.hypot(q[0] - out[0], q[1] - out[1])
+
+
+def _segment_error(poses: list[list[tuple[float, float]]], v: int, a: int, b: int) -> float:
+    """Largest distance from vertex v to the outline edge a-b over all poses (how much shape is lost)."""
+    return max(_segment_distance(pose[v], pose[a], pose[b])[0] for pose in poses)
+
+
+def reduction_order(doc: "Document", slot: str, name: str, keep_outline: bool = True) -> list[int]:
+    """Vertex indices in the order to remove them, least visible first.
+
+    A vertex costs little to remove when the mesh around it only moves, turns or stretches evenly in every
+    pose of every animation (bones and deform keys), and its neighbours rebuild it. Vertices where the mesh
+    bends (between bones, at deform keys) come last. Outline vertices are kept unless keep_outline is False;
+    then they cost how far the outline would move. Vertices are removed in rounds, a few non-neighbouring
+    ones at a time, rescoring the thinner mesh after each round."""
+    from ..preview.triangulate import hull_is_simple
+    model = load_model(doc, slot, name)
+    att = _mesh(doc, slot, name)
+    w, h = _image_size(doc, att)
+    pixels = [(u * w, v * h) for u, v in model.uvs]
+    poses = [model.positions, *_mesh_poses(doc, slot, name)]
+    count = len(model.positions)
+    alive_hull = list(range(model.hull))
+    alive_inner = list(range(model.hull, count))
+    carried = [0.0] * count  # error of removed vertices, handed to their neighbours
+    blocked: set[int] = set()  # outline vertices whose removal would make the outline cross itself
+    order: list[int] = []
+    while True:
+        alive = alive_hull + alive_inner
+        try:
+            tris = triangulate([pixels[i] for i in alive], len(alive_hull))
+        except TriangulationError:
+            break
+        near: dict[int, set[int]] = {i: set() for i in alive}
+        for t in tris:
+            for a in t:
+                near[alive[a]].update(alive[b] for b in t if b != a)
+        scores: list[tuple[float, int, float]] = []  # (score, vertex, error its removal leaves behind)
+        for v in alive_inner:
+            ring = sorted(near[v])
+            if not ring:
+                continue
+            bend = max(_affine_fit_error([poses[0][i] for i in ring], [pose[i] for i in ring], poses[0][v], pose[v])
+                       for pose in poses)
+            spacing = sum(math.dist(poses[0][v], poses[0][i]) for i in ring) / len(ring)
+            scores.append((bend + carried[v] + _DENSITY * spacing, v, bend + carried[v]))
+        if not keep_outline and len(alive_hull) > 3:
+            for k, v in enumerate(alive_hull):
+                if v in blocked:
+                    continue
+                a, b = alive_hull[k - 1], alive_hull[(k + 1) % len(alive_hull)]
+                spacing = (math.dist(poses[0][v], poses[0][a]) + math.dist(poses[0][v], poses[0][b])) / 2
+                err = _segment_error(poses, v, a, b) + carried[v]
+                scores.append((err + _DENSITY * spacing, v, err))
+        if not scores:
+            break
+        scores.sort()
+        taken: list[tuple[int, float]] = []
+        touched: set[int] = set()
+        hull_left = len(alive_hull)
+        for _, v, err in scores[:max(1, len(scores) // 4)]:
+            if v in touched:
+                continue
+            if v < model.hull:
+                if hull_left <= 3:
+                    continue
+                rest = [i for i in alive_hull if i != v and i not in {t for t, _ in taken}]
+                if not hull_is_simple([pixels[i] for i in rest], len(rest)):
+                    blocked.add(v)
+                    continue
+                hull_left -= 1
+            taken.append((v, err))
+            touched |= near[v] | {v}
+        if not taken:
+            break
+        for v, err in taken:
+            order.append(v)
+            for i in near[v]:
+                carried[i] = max(carried[i], err)  # neighbours now cover v's area, and its error
+        gone = {v for v, _ in taken}
+        alive_hull = [i for i in alive_hull if i not in gone]
+        alive_inner = [i for i in alive_inner if i not in gone]
+    return order
+
+
+def reduction_count(total: int, removable: int, percent: float) -> int:
+    """How many vertices a 'reduce by percent' removes: percent of the whole mesh, at most what can go."""
+    return max(0, min(removable, round(total * max(0.0, min(100.0, percent)) / 100.0)))
+
+
+class VertexReducer:
+    """Live 'Reduce vertices' for one mesh: begin() records one undo step, preview(n) shows the mesh with the
+    first n vertices of the reduction order removed (re-run from the original each time, so dragging back
+    restores detail), finish(n) keeps the result or drops the undo step when nothing was removed."""
+
+    def __init__(self, doc: "Document", slot: str, name: str, keep_outline: bool = True):
+        self.doc, self.slot, self.name = doc, slot, name
+        self.total = len(load_model(doc, slot, name).positions)
+        self.order = reduction_order(doc, slot, name, keep_outline)
+        self._saved: str | None = None
+        self.shown = 0
+
+    def _parts(self) -> list[dict[str, Any]]:
+        return [_mesh(self.doc, self.slot, self.name),
+                *(k for _, keys in _deform_keys(self.doc, self.slot, self.name) for k in keys)]
+
+    def begin(self) -> None:
+        import json
+        self.doc.checkpoint(f"Reduce vertices of {self.name}")
+        self._saved = json.dumps(self._parts())
+        self.shown = 0
+
+    def preview(self, count: int) -> None:
+        import json
+        if self._saved is None:
+            raise EditorError("Reduce vertices was not started")
+        count = max(0, min(count, len(self.order)))
+        for part, saved in zip(self._parts(), json.loads(self._saved)):
+            part.clear()
+            part.update(saved)
+        if count:
+            remove_vertices(self.doc, self.slot, self.name, set(self.order[:count]), record=False)
+        else:
+            self.doc.notify()
+        self.shown = count
+
+    def finish(self) -> bool:
+        """End the drag. Returns True when vertices were removed (one undo step), False when nothing changed."""
+        if self._saved is None:
+            return False
+        self._saved = None
+        if self.shown:
+            return True
+        self.doc.undo()
+        self.doc._redo.clear()
+        return False
+
+
+def reduce_vertices(doc: "Document", slot: str, name: str, percent: float, keep_outline: bool = True,
+                    record: bool = True) -> int:
+    """Remove about `percent` of the mesh's vertices, least visible first (see reduction_order); the rig,
+    weights and deform keys of the remaining vertices are kept. Returns how many were removed."""
+    order = reduction_order(doc, slot, name, keep_outline)
+    count = reduction_count(len(load_model(doc, slot, name).positions), len(order), percent)
+    if count:
+        remove_vertices(doc, slot, name, set(order[:count]), record=record)
+    return count
+
+
+@dataclass
+class VertexBudget:
+    """What optimize_meshes did: totals over every attachment of every skin (a region counts 4 vertices)."""
+    before: int
+    after: int
+    limit: int
+    reduced: list[tuple[str, str, str, int, int]] = field(default_factory=list)  # (skin, slot, mesh, before, after)
+    kept: list[str] = field(default_factory=list)  # meshes left as they are, and why
+
+    @property
+    def reached(self) -> bool:
+        return self.after <= self.limit
+
+
+def _attachment_vertices(att: dict[str, Any]) -> int:
+    kind = att.get("type", "region")
+    if kind == "region":
+        return 4
+    if kind == "mesh" and "parent" not in att:
+        return parse_vertices(att).count
+    return 0  # linked meshes draw their parent's vertices; bounding boxes, paths, points are not drawn
+
+
+def total_vertices(doc: "Document") -> int:
+    """Vertices the runtime draws: every region (4) and mesh of every skin."""
+    return sum(_attachment_vertices(att) for skin in doc.data["skins"]
+               for atts in skin.get("attachments", {}).values() for att in atts.values())
+
+
+def optimize_meshes(doc: "Document", limit: int, keep_outline: bool = True,
+                    progress: Callable[[int, int], None] | None = None) -> VertexBudget:
+    """Bring the total vertex count (total_vertices) down to `limit` by removing the least visible vertices
+    of every mesh (see reduction_order), each mesh giving up the same share of what it can lose. Changes doc
+    without undo steps: meant for a copy made for export. Meshes that linked meshes share are kept."""
+    before = total_vertices(doc)
+    result = VertexBudget(before, before, limit)
+    if before <= limit:
+        return result
+    shared = {(skin.get("name"), slot, att.get("parent")) for skin in doc.data["skins"]
+              for slot, atts in skin.get("attachments", {}).items() for att in atts.values() if "parent" in att}
+    meshes = [(skin["name"], slot, name) for skin in doc.data["skins"]
+              for slot, atts in skin.get("attachments", {}).items() for name, att in atts.items()
+              if att.get("type") == "mesh" and "parent" not in att]
+    edit_skin = doc.edit_skin
+    plans: list[tuple[str, str, str, int, list[int]]] = []
+    try:
+        for i, (skin, slot, name) in enumerate(meshes):
+            if progress:
+                progress(i, len(meshes))
+            if any(s == slot and p == name for _, s, p in shared):
+                result.kept.append(f"{slot}/{name}: linked meshes use it")
+                continue
+            doc.edit_skin = skin
+            try:
+                order = reduction_order(doc, slot, name, keep_outline)
+            except (EditorError, KeyError) as exc:
+                result.kept.append(f"{slot}/{name}: {exc}")
+                continue
+            if order:
+                plans.append((skin, slot, name, parse_vertices(_mesh(doc, slot, name)).count, order))
+        need = before - limit
+        removable = sum(len(p[4]) for p in plans)
+        if removable <= need:
+            counts = [len(p[4]) for p in plans]
+        else:  # the same share of each mesh's removable vertices; the rounding remainder goes to the largest shares
+            shares = [len(p[4]) * need / removable for p in plans]
+            counts = [int(s) for s in shares]
+            for k in sorted(range(len(plans)), key=lambda k: shares[k] - counts[k], reverse=True)[:need - sum(counts)]:
+                counts[k] += 1
+        for (skin, slot, name, count, order), n in zip(plans, counts):
+            if not n:
+                continue
+            doc.edit_skin = skin
+            remove_vertices(doc, slot, name, set(order[:n]), record=False)
+            result.reduced.append((skin, slot, name, count, count - n))
+    finally:
+        doc.edit_skin = edit_skin
+        if progress:
+            progress(len(meshes), len(meshes))
+    result.after = total_vertices(doc)
+    return result
 
 
 # --- UV editing --------------------------------------------------------------------------
