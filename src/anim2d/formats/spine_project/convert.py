@@ -37,6 +37,16 @@ def lst(v):
     return [T(x) for x in (T(v) or [])]
 
 
+def ordered_offsets(pairs, slot_order):
+    """Draw-order offsets with one entry per slot (the last one wins), in setup-slot order:
+    Spine's runtimes read offsets by ascending slot index and fail on any other order."""
+    last = {}
+    for slot, offset in pairs:
+        last[slot] = offset
+    rank = {name: i for i, name in enumerate(slot_order)}
+    return [{"slot": s, "offset": last[s]} for s in sorted(last, key=lambda s: rank.get(s, len(rank)))]
+
+
 def enum(v, names, default=0):
     v = T(v)
     i = v[1] if isinstance(v, tuple) else default
@@ -411,10 +421,8 @@ def convert(project, version):
                                 e["offset"] = nz[0]
                             e["vertices"] = [r4(x) for x in values[nz[0]:nz[-1] + 1]]
                     elif kind == "drawOrder":
-                        offs_map = {}
-                        for o in lst(k.get(0xf)):
-                            offs_map[nm(T(o)[0])] = zigzag(T(o)[1])
-                        offs = [{"slot": s, "offset": v} for s, v in offs_map.items()]
+                        offs = ordered_offsets(((nm(T(o)[0]), zigzag(T(o)[1])) for o in lst(k.get(0xf))),
+                                               [nm(s) for s in lst(sk.get(0xd))])
                         if offs:
                             e["offsets"] = offs
                     elif kind == "event":
@@ -596,10 +604,9 @@ def anims42(sk, fps, nm, lst, T, deform_layout, skin_of):
                     jk = []
                     for k in keys:
                         e = {"time": round(k["time"] / fps, 6)} if k["time"] else {}
-                        offs_map = {}
-                        for o in (T(k.get("offsets")) or []):
-                            offs_map[nm(T(o)[0])] = (T(o)[1] >> 1) ^ -(T(o)[1] & 1)
-                        offs = [{"slot": s, "offset": v} for s, v in offs_map.items()]
+                        offs = ordered_offsets(((nm(T(o)[0]), (T(o)[1] >> 1) ^ -(T(o)[1] & 1))
+                                                for o in (T(k.get("offsets")) or [])),
+                                               [nm(s) for s in lst(sk.get(0xd))])
                         if offs:
                             e["offsets"] = offs
                         jk.append(e)

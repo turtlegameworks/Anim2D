@@ -20,7 +20,7 @@ import pytest
 from anim2d.editor.document import Document, EditorError
 from anim2d.formats.spine_project import SpineProjectError, load_spine_project, parse
 from anim2d.formats.spine_project import reader as kp
-from anim2d.formats.spine_project.convert import anim_name
+from anim2d.formats.spine_project.convert import anim_name, ordered_offsets
 from anim2d.formats.spine_project.reader import Ref
 
 # Optional fixtures that cannot ship with the repository (Spine's own example projects and your own
@@ -238,3 +238,12 @@ def test_import_data_from_a_spine_project(tmp_path):
     assert not [e for e in doc.validate()[0] if "image is missing" not in e]  # its images are in its own folder
     doc.undo()
     assert set(doc.animation_names()) == before
+
+
+def test_draw_order_offsets_deduplicated_in_slot_order():
+    slots = ["A", "B", "C"]
+    # B, A, B: the last B wins and the offsets come out by setup-slot index, as Spine's runtimes read them
+    assert ordered_offsets([("B", 1), ("A", 2), ("B", -1)], slots) == [
+        {"slot": "A", "offset": 2}, {"slot": "B", "offset": -1}]
+    assert ordered_offsets([("C", 0), ("A", 1)], slots) == [{"slot": "A", "offset": 1}, {"slot": "C", "offset": 0}]
+    assert ordered_offsets([], slots) == []
