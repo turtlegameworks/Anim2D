@@ -933,6 +933,33 @@ class GraphView(QWidget):
         if items:
             self.state.doc.set_tangents_broken(self.state.animation, items, broken)
 
+    def delete_selected_keys(self) -> None:
+        """Delete the selected keys (whole keys: every channel of a picked key goes)."""
+        self.end_drag()  # a drag in progress would bring the deleted keys back on its next move
+        self.channel_sel = set()
+        self.sheet.delete_selected()
+
+    def shown_owner(self) -> str | None:
+        """The bone, slot or constraint whose curves are shown, when they all belong to one."""
+        owners = {r.owner.split("\n")[0] for r in self.rows()}
+        return owners.pop() if len(owners) == 1 else None
+
+    def delete_shown_keys(self) -> None:
+        """Delete every key on the shown curves: all keys of the selected bone (or slot or
+        constraint) in this animation, in one undo step."""
+        st = self.state
+        if not st.animation:
+            return
+        refs = [KeyRef(row.group, row.owner, row.timeline, k.get("time", 0))
+                for row in self.rows() for k in st.doc.timeline_keys(st.animation, row)]
+        if not refs:
+            return
+        self.end_drag()
+        self.channel_sel = set()
+        self.sheet.selected.clear()
+        st.doc.delete_keys(st.animation, refs)
+        self.sheet.selection_changed.emit()
+
     def set_tool(self, tool: str) -> None:
         self.tool = tool
         self.tool_changed.emit(tool)
@@ -966,6 +993,17 @@ class GraphView(QWidget):
         weighted.toggled.connect(self.set_weighted)
         menu.addAction(weighted)
         menu.addSeparator()
+        delete = QAction("Delete selected keys (Del)", menu)
+        delete.setEnabled(bool(self.sheet.selected))
+        delete.triggered.connect(self.delete_selected_keys)
+        menu.addAction(delete)
+        owner = self.shown_owner()
+        delete_all = QAction(f"Delete all keys of '{owner}' (Shift+Del)" if owner
+                             else "Delete all shown keys (Shift+Del)", menu)
+        delete_all.setEnabled(any(self._channels()))
+        delete_all.triggered.connect(self.delete_shown_keys)
+        menu.addAction(delete_all)
+        menu.addSeparator()
         for label, slot in (("Frame selection (F)", lambda: self.fit(selected=True, frame_time=True)),
                             ("Frame all (A)", lambda: self.fit(frame_time=True)),
                             ("Select all keys", self.select_all)):
@@ -994,7 +1032,7 @@ class GraphView(QWidget):
                   Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
 
     def event(self, event) -> bool:
-        # F, A, W, R and Delete act on the graph while it has focus (the window's shortcuts otherwise).
+        # F, A, W, R and Delete (Shift+Delete) act on the graph while it has focus (the window's shortcuts otherwise).
         if (event.type() == QEvent.Type.ShortcutOverride and event.key() in self.GRAPH_KEYS
                 and not event.modifiers() & (Mod.ControlModifier | Mod.AltModifier)):
             event.accept()
@@ -1015,9 +1053,10 @@ class GraphView(QWidget):
         elif key == Qt.Key.Key_A and event.modifiers() & Mod.ControlModifier:
             self.select_all()
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            self.end_drag()  # a drag in progress would bring the deleted keys back on its next move
-            self.channel_sel = set()
-            self.sheet.delete_selected()
+            if event.modifiers() & Mod.ShiftModifier:
+                self.delete_shown_keys()
+            else:
+                self.delete_selected_keys()
         else:
             super().keyPressEvent(event)
 
@@ -1072,6 +1111,10 @@ class GraphPanel(QWidget):
                                             graph.set_weighted, bar)
         self.weighted_button.setCheckable(True)
         self.weighted_button.setChecked(graph.weighted)
+        bar.addSpacing(10)
+        self._button("Delete keys", "Delete the selected keys (Del)", graph.delete_selected_keys, bar)
+        self._button("Delete all", "Delete every key on the shown curves: all keys of the selected bone "
+                                   "in this animation (Shift+Del)", graph.delete_shown_keys, bar)
         bar.addStretch(1)
         self._button("Frame all (A)", "Fit every curve in time and value", lambda: graph.fit(frame_time=True), bar)
         self._button("Frame sel (F)", "Fit the selected keys",

@@ -21,11 +21,35 @@ A Maya-style Graph editor, box selection in the viewport, and the Fire Eruption 
   being edited. Shift or Ctrl adds to the selection.
 * **Fire Eruption** preset: a fire circle opens, a column of flame erupts with swirling ribbons, then breaks
   into rising embers.
+* **Reduce vertices** (mesh Properties, Setup mode): a 0–100 % slider that removes the least visible vertices
+  of a rigged, animated mesh, previewed live on the canvas and applied on release as one undo step. Vertices
+  where the mesh bends in any animation (between bones, at deform keys) go last; the vertices that stay keep
+  their weights and deform keys, so the rig and animations still work. **Keep outline** (on by default) leaves
+  the silhouette untouched.
+* **Optimize meshes on export** (Export → JSON or Binary): **Limit vertices to** (3,000 by default) reduces the
+  meshes in the exported data until the whole skeleton fits, for engines with a vertex budget (Unity,
+  Unreal). Every mesh gives up the same share, least visible vertices first; the project keeps every vertex.
 
 ### Changed
 
+* Exported texture atlas pages (File → Export with **Pack**, packed PNG / JPEG frames, Export for game engine, the
+  Unity bridge) are always **one page** (one PNG) with power-of-two sides: 512×512, 1024×512, 2048×2048 and so on
+  (**Square** in Pack settings makes it square too). Max width × height is that page: images that don't fit it are
+  scaled down just enough to fill it, and the export says by how much. A maximum that isn't a power of two is
+  rounded down to one. The standalone Texture Packer keeps its own choices.
 * In the Graph, dragging a key moves it with the Move or Scale tool instead of only changing its value.
 * Delete with the Graph focused deletes the selected keys, never the selected bone or slot.
+* Mesh triangulation (adding or deleting vertices, Re-triangulate, Trace) is about twice as fast on large
+  meshes, with the same triangles.
+
+### Fixed
+
+* Reducing vertices with **Keep outline(s)** off no longer cuts visible parts of an image away: an outline
+  corner is only removed where the piece it cuts off is transparent. Before, 4-corner meshes (common in Spine
+  exports) became triangles that hid half the image, such as half of a face. The Export window now also says when
+  Keep outlines stops the limit from being reached, because every vertex left is on an outline.
+* Deleting mesh vertices no longer shifts the vertices that stay by a pixel or so in animated poses (weighted
+  meshes with deform keys): their stored data is now copied as is instead of being re-encoded.
 
 ## 0.20.0 (2026-11-18)
 

@@ -302,6 +302,26 @@ def test_delete_key_removes_picked_keys(g):
     assert 0.5 not in times and len(times) == 2
 
 
+def test_shift_delete_removes_every_key_of_the_shown_bone(g):
+    graph, sheet, doc, at, refresh = g
+    other = {n: list(t) for n, t in doc.data["animations"]["wave"]["bones"].items() if n != "arm"}
+    assert graph.shown_owner() == "arm"
+    graph.setFocus()
+    QTest.keyClick(graph, Qt.Key.Key_Delete, SHIFT)  # nothing selected: the arm's keys all go
+    assert "arm" not in doc.data["animations"]["wave"].get("bones", {})
+    assert {n: list(t) for n, t in doc.data["animations"]["wave"].get("bones", {}).items()} == other
+    assert doc.has_bone("arm") and not sheet.selected
+    doc.undo()  # one undo step brings them back
+    assert len(doc.data["animations"]["wave"]["bones"]["arm"]["rotate"]) == 3
+
+
+def test_delete_with_nothing_selected_keeps_the_keys(g):
+    graph, sheet, doc, at, refresh = g
+    graph.setFocus()
+    QTest.keyClick(graph, Qt.Key.Key_Delete)
+    assert len(doc.data["animations"]["wave"]["bones"]["arm"]["rotate"]) == 3
+
+
 def test_delete_in_the_graph_wins_over_the_window_shortcut(qapp, tmp_path):
     """In the full window, Delete with the Graph dock raised and the graph focused deletes keys,
     not the selected bone (the key goes through the window, as a real key press does)."""

@@ -43,6 +43,8 @@ class PropertiesPanel(QWidget):
         layout.addStretch(1)
         self._updaters: list[Callable[[], None]] = []
         self._updating = False
+        self._reducer = None  # mesh_ops.VertexReducer while the Reduce slider is in use
+        self._reduce_keep_outline = True
         state.selection_changed.connect(self.rebuild)
         state.mode_changed.connect(self.rebuild)
         state.vertex_selection_changed.connect(self.rebuild)
@@ -62,6 +64,7 @@ class PropertiesPanel(QWidget):
             self.refresh()
 
     def _clear(self) -> None:
+        self._end_reduce()
         while self.form.rowCount():
             self.form.removeRow(0)
         self._updaters.clear()
@@ -610,6 +613,7 @@ class PropertiesPanel(QWidget):
                                                       st.set_vertex_selection(set())) if chosen else None),
                          ("Re-triangulate", lambda: mesh_ops.retriangulate(doc, slot, name)),
                          ("Trace…", lambda: self._trace(slot, name)))
+        self._reduce_row(slot, name, mesh.count)
         self._button_row(("Weights view (Shift+W)…", lambda: st.set_tool("weights")))
         self._move_to_skin(slot, name)
         buttons = [("Bind to bones…", lambda: self._bind(slot, name))]
@@ -628,6 +632,90 @@ class PropertiesPanel(QWidget):
             self._combo("  Add bone", lambda: ["…", *[b for b in bones if b not in current()]], lambda: "…",
                         lambda v: v != "…" and mesh_ops.set_vertex_weights(
                             doc, slot, name, vertex, mesh_ops.adjust_weight(current(), v, 0.25)))
+
+    def _reduce_row(self, slot: str, name: str, total: int) -> None:
+        """Reduce vertices: a 0-100 % slider that previews live on the canvas and applies on release
+        (one undo step). The least visible vertices go first; the rig and animations are kept."""
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtWidgets import QApplication, QSlider
+        from . import mesh_ops
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setPageStep(10)
+        slider.setToolTip("Remove this percentage of the mesh's vertices, least visible first. Weights and deform "
+                          "keys of the vertices that stay are kept, so the rig and animations still work.")
+        readout = QLabel(f"{total} vertices")
+        readout.setMinimumWidth(110)
+        outline = QCheckBox("Keep outline")
+        outline.setChecked(self._reduce_keep_outline)
+        outline.setToolTip("Only remove vertices inside the mesh, so the silhouette stays exactly the same")
+        holder = QWidget()
+        settle = QTimer(holder)
+        settle.setSingleShot(True)
+        settle.setInterval(500)
+
+        def start() -> bool:
+            if self._reducer is not None:
+                return True
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self._reducer = mesh_ops.VertexReducer(self.state.doc, slot, name, outline.isChecked())
+                self._reducer.begin()
+            except EditorError as exc:
+                self._reducer = None
+                QMessageBox.warning(self, "Anim2D", str(exc))
+                return False
+            finally:
+                QApplication.restoreOverrideCursor()
+            return True
+
+        def show(percent: int) -> None:
+            if not start():
+                slider.blockSignals(True)
+                slider.setValue(0)
+                slider.blockSignals(False)
+                return
+            r = self._reducer
+            count = mesh_ops.reduction_count(r.total, len(r.order), percent)
+            try:
+                r.preview(count)
+            except EditorError as exc:
+                self._end_reduce(cancel=True)
+                QMessageBox.warning(self, "Anim2D", str(exc))
+                return
+            limit = " (minimum)" if percent and count == len(r.order) else ""
+            readout.setText(f"{r.total} → {r.total - count} vertices{limit}")
+            if not slider.isSliderDown():
+                settle.start()
+
+        def finish() -> None:
+            settle.stop()
+            if self._reducer is None:
+                return
+            if self._end_reduce():
+                self.state.set_vertex_selection(set())  # old vertex numbers no longer apply
+            QTimer.singleShot(0, self.rebuild)  # new vertex count, slider back to 0
+
+        slider.valueChanged.connect(show)
+        slider.sliderReleased.connect(finish)
+        settle.timeout.connect(finish)
+        outline.toggled.connect(lambda on: setattr(self, "_reduce_keep_outline", on))
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(slider, 1)
+        row.addWidget(readout)
+        holder.setLayout(row)
+        self.form.addRow("Reduce", holder)
+        self.form.addRow("", outline)
+
+    def _end_reduce(self, cancel: bool = False) -> bool:
+        """Finish (or with cancel, undo) a Reduce-slider session. True when vertices were removed."""
+        reducer, self._reducer = self._reducer, None
+        if reducer is None:
+            return False
+        if cancel:
+            reducer.preview(0)
+        return reducer.finish()
 
     def _bind(self, slot: str, name: str) -> None:
         from PySide6.QtWidgets import QDialog, QDialogButtonBox, QListWidget, QListWidgetItem

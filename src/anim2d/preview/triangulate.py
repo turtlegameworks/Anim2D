@@ -82,26 +82,44 @@ def _in_circle(a: Point, b: Point, c: Point, d: Point) -> bool:
 
 
 class _Mesh:
+    """Triangles in the order they were added, with an edge index so finding the triangles on an edge
+    does not scan them all."""
+
     def __init__(self, points: list[Point]):
         self.p = points
-        self.tris: list[Tri] = []
+        self._tris: dict[Tri, int] = {}  # triangle -> when it was added
+        self._edges: dict[frozenset[int], set[Tri]] = {}
+        self._added = 0
         self.fixed: set[frozenset[int]] = set()
+
+    @property
+    def tris(self) -> list[Tri]:
+        return list(self._tris)
 
     def add(self, a: int, b: int, c: int) -> None:
         if _orient(self.p[a], self.p[b], self.p[c]) < 0:
             b, c = c, b
-        self.tris.append((a, b, c))
+        t = (a, b, c)
+        self._tris[t] = self._added
+        self._added += 1
+        for e in ((a, b), (b, c), (c, a)):
+            self._edges.setdefault(frozenset(e), set()).add(t)
+
+    def remove(self, t: Tri) -> None:
+        del self._tris[t]
+        a, b, c = t
+        for e in ((a, b), (b, c), (c, a)):
+            self._edges[frozenset(e)].discard(t)
 
     def with_edge(self, a: int, b: int) -> list[Tri]:
-        e = {a, b}
-        return [t for t in self.tris if e <= set(t)]
+        return sorted(self._edges.get(frozenset((a, b)), ()), key=self._tris.__getitem__)
 
     def split_edge(self, a: int, b: int, p: int) -> list[tuple[int, int]]:
         """Split every triangle on edge a-b at point p. Returns edges to legalize."""
         touched = []
         for t in self.with_edge(a, b):
             c = next(v for v in t if v not in (a, b))
-            self.tris.remove(t)
+            self.remove(t)
             self.add(a, p, c)
             self.add(p, b, c)
             touched += [(a, c), (b, c)]
@@ -132,8 +150,8 @@ class _Mesh:
             # Only flip when the quad is convex (the new edge c-d lies inside it).
             if _orient(self.p[c], self.p[d], self.p[a]) * _orient(self.p[c], self.p[d], self.p[b]) >= 0:
                 continue
-            self.tris.remove(t1)
-            self.tris.remove(t2)
+            self.remove(t1)
+            self.remove(t2)
             self.add(c, d, a)
             self.add(c, d, b)
             stack += [(a, c), (a, d), (b, c), (b, d)]
@@ -198,9 +216,9 @@ def triangulate(points: list[Point], hull: int) -> list[Tri]:
     ring_points = [points[i] for i in ring]
     for i in range(hull, n):
         p = points[i]
-        if not point_in_polygon(p, ring_points) and _find_edge_containing(m, points, i, tol) is None:
-            raise TriangulationError(f"vertex {i} is outside the mesh outline")
         edge = _find_edge_containing(m, points, i, tol)
+        if not point_in_polygon(p, ring_points) and edge is None:
+            raise TriangulationError(f"vertex {i} is outside the mesh outline")
         if edge is not None:
             if frozenset(edge) in m.fixed:
                 raise TriangulationError(f"vertex {i} lies on the mesh outline; add it to the hull instead")
@@ -210,7 +228,7 @@ def triangulate(points: list[Point], hull: int) -> list[Tri]:
         if tri is None:
             raise TriangulationError(f"vertex {i} coincides with another vertex")
         a, b, c = tri
-        m.tris.remove(tri)
+        m.remove(tri)
         m.add(a, b, i)
         m.add(b, c, i)
         m.add(c, a, i)
