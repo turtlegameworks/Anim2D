@@ -214,7 +214,7 @@ class TexturePackerSettingsDialog(QDialog):
             limit_memory=self.limit_memory.isChecked())
 
     def _apply(self, s: packer.PackSettings) -> None:
-        fresh = TexturePackerSettingsDialog(s)
+        fresh = TexturePackerSettingsDialog(s, export=not self.pot.isEnabled())  # keep Power of two locked on
         for name, value in vars(fresh).items():
             mine = getattr(self, name, None)
             if isinstance(value, QCheckBox):

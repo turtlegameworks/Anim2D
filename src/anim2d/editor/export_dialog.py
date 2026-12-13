@@ -699,7 +699,7 @@ class ExportDialog(QDialog):
             self.warnings = warnings if d.warnings else []
             return [out]
         return export_media(doc, self.media_settings(), self.ctx.animation, self.ctx.skin, self.ctx.time,
-                            overwrite=overwrite)
+                            overwrite=overwrite, notes=self.warnings)
 
     def _export_clicked(self) -> None:
         self._remember_current()

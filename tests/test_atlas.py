@@ -263,3 +263,20 @@ def test_skeleton_export_notes_the_scale_used(tmp_path):
     with Image.open(out.with_suffix(".png")) as page:
         assert page.size == (256, 256)
     assert any("images packed at" in w and "256x256" in w for w in warnings)
+
+
+def test_export_settings_keep_minimum_within_rounded_maximum():
+    from anim2d.formats.atlas import export_settings
+    s = export_settings(PackSettings(min_width=1000, min_height=1000, max_width=1000, max_height=1000))
+    assert (s.max_width, s.max_height, s.min_width, s.min_height) == (512, 512, 512, 512)
+    page = pack({"a": Image.new("RGBA", (10, 10), (255, 0, 0, 255))}, "p", s).pages[0]
+    assert page.size == (512, 512)
+    s = export_settings(PackSettings(min_width=64, min_height=32, max_width=1000, max_height=1000))
+    assert (s.min_width, s.min_height) == (64, 32)  # already within the maximum: unchanged
+
+
+def test_one_page_tries_one_percent_before_giving_up():
+    from anim2d.formats.atlas import export_settings
+    s = export_settings(PackSettings(max_width=16, max_height=16, padding=2, rotation=False))
+    result = pack({"long": Image.new("RGBA", (1150, 1), (255, 255, 255, 255))}, "p", s)
+    assert len(result.pages) == 1 and result.scale <= 0.011

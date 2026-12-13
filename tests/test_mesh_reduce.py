@@ -264,3 +264,31 @@ def test_export_dialog_says_when_keep_outlines_blocks_the_limit(qapp, arm, tmp_p
     assert "untick it" in dlg.vertex_note.text()
     dlg.keep_outline.setChecked(False)
     assert "untick it" not in dlg.vertex_note.text()
+
+
+def test_fractional_corner_over_an_opaque_texel_counts_as_visible():
+    from PIL import Image
+    alpha = Image.new("L", (8, 8), 0)
+    alpha.putpixel((1, 0), 255)
+    assert mesh_ops._cuts_pixels(alpha, (3, 1.125), (.625, 2), (.75, 0))
+    assert not mesh_ops._cuts_pixels(Image.new("L", (8, 8), 0), (3, 1.125), (.625, 2), (.75, 0))
+
+
+def test_outline_vertices_count_every_vertex_of_a_mesh_without_hull():
+    doc = Document()
+    doc.data["skins"] = [{"name": "default", "attachments": {"s": {"m": {
+        "type": "mesh", "uvs": [0, 0, 1, 0, 1, 1, 0, 1], "triangles": [0, 1, 2, 0, 2, 3],
+        "vertices": [0, 0, 10, 0, 10, 10, 0, 10]}}}}]
+    assert mesh_ops.outline_vertices(doc) == 4 == mesh_ops.total_vertices(doc)
+
+
+def test_unreadable_image_is_an_editor_error(tmp_path):
+    from anim2d.editor.document import EditorError
+
+    class Doc:
+        def image_file(self, path):
+            bad = tmp_path / "bad.png"
+            bad.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 40)
+            return bad
+    with pytest.raises(EditorError, match="Could not read the image of 'bad'"):
+        mesh_ops._image_alpha(Doc(), {"path": "bad"})

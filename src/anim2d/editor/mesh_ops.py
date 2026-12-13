@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from ..preview.mesh import Influence, encode_key, encode_weighted, key_offsets, parse_vertices
 from ..preview.triangulate import TriangulationError, barycentric, triangulate
@@ -594,8 +594,11 @@ def _image_alpha(doc: "Document", att: dict[str, Any]) -> Image.Image | None:
     file = doc.image_file(att.get("path", ""))
     if file is None:
         return None
-    with Image.open(file) as img:
-        return img.convert("RGBA").getchannel("A")
+    try:
+        with Image.open(file) as img:
+            return img.convert("RGBA").getchannel("A")
+    except OSError as exc:
+        raise EditorError(f"Could not read the image of '{att.get('path', '')}': {exc}") from exc
 
 
 def _cuts_pixels(alpha: Image.Image | None, a: tuple[float, float], v: tuple[float, float],
@@ -605,12 +608,15 @@ def _cuts_pixels(alpha: Image.Image | None, a: tuple[float, float], v: tuple[flo
     if alpha is None:
         return True
     xs, ys = (a[0], v[0], b[0]), (a[1], v[1], b[1])
-    x0, y0 = max(0, math.floor(min(xs))), max(0, math.floor(min(ys)))
-    x1, y1 = min(alpha.width, math.ceil(max(xs)) + 1), min(alpha.height, math.ceil(max(ys)) + 1)
+    x0, y0 = max(0, math.floor(min(xs)) - 1), max(0, math.floor(min(ys)) - 1)
+    x1, y1 = min(alpha.width, math.ceil(max(xs)) + 2), min(alpha.height, math.ceil(max(ys)) + 2)
     if x1 <= x0 or y1 <= y0:
         return False
     mask = Image.new("L", (x1 - x0, y1 - y0), 0)
-    ImageDraw.Draw(mask).polygon([(x - x0, y - y0) for x, y in (a, v, b)], fill=255)
+    ImageDraw.Draw(mask).polygon([(x - x0, y - y0) for x, y in (a, v, b)], fill=255, outline=255)
+    # Grow the rasterized triangle by a pixel so a texel the triangle only partly covers (a thin or fractional
+    # corner) still counts: keeping a vertex by mistake costs little, cutting visible pixels does not.
+    mask = mask.filter(ImageFilter.MaxFilter(3))
     opaque = alpha.crop((x0, y0, x1, y1)).point(lambda value: 255 if value > _ALPHA_CUT else 0)
     return ImageChops.multiply(opaque, mask).getbbox() is not None
 
@@ -806,7 +812,10 @@ def total_vertices(doc: "Document") -> int:
 def outline_vertices(doc: "Document") -> int:
     """Vertices total_vertices counts that sit on an outline: every region corner and every mesh hull vertex.
     Keep outlines leaves them all, so the export cannot go below this count with it on."""
-    return sum(4 if att.get("type", "region") == "region" else min(int(att.get("hull") or 0), _attachment_vertices(att))
+    def hull(att: dict[str, Any]) -> int:  # no hull: every vertex is on the outline, as load_model reads it
+        count = _attachment_vertices(att)
+        return count if att.get("hull") is None else min(int(att["hull"]), count)
+    return sum(4 if att.get("type", "region") == "region" else hull(att)
                for skin in doc.data["skins"] for atts in skin.get("attachments", {}).values() for att in atts.values()
                if _attachment_vertices(att))
 

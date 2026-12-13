@@ -637,8 +637,9 @@ def output_base(s: MediaExport) -> Path:
 
 
 def export_media(doc: Document, s: MediaExport, animation: str | None, skin: str | None, time: float = 0.0,
-                 overwrite: bool = False) -> list[Path]:
-    """Render and write everything the settings ask for. Returns the files written."""
+                 overwrite: bool = False, notes: list[str] | None = None) -> list[Path]:
+    """Render and write everything the settings ask for. Returns the files written. With notes, adds a note
+    for each packed atlas whose frames had to be scaled down to fit one page."""
     if s.kind not in KINDS or KINDS[s.kind][1] == "Data":
         raise EditorError(f"'{s.kind}' is not an image or video format")
     jobs = plan(doc, s, animation, skin, time)
@@ -702,6 +703,13 @@ def export_media(doc: Document, s: MediaExport, animation: str | None, skin: str
                     for file in (f for atlas_file, result in packed for f in result.files(atlas_file)):
                         if file.exists():
                             raise EditorError(f"{file.name} already exists")
+                requested = settings.scales or [(settings.scale, "", "")]
+                for (atlas_file, result), (scale, _, _) in zip(packed, requested):
+                    if notes is not None and result.scale < float(scale) - 1e-6:
+                        page = result.pages[0].size if result.pages else (settings.max_width, settings.max_height)
+                        notes.append(f"Texture atlas {atlas_file.stem}: frames packed at {result.scale * 100:.0f}% "
+                                     f"instead of {float(scale) * 100:.0f}% so they fit one {page[0]}x{page[1]} "
+                                     "page (raise Max width / height in Pack settings to keep them larger)")
                 for atlas_file, result in packed:
                     written += result.write(atlas_file)
             except atlas_packer.PackError as exc:

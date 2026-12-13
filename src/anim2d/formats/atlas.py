@@ -248,7 +248,11 @@ def export_settings(settings: PackSettings) -> PackSettings:
     height = max(16, _pot_floor(max(1, int(settings.max_height))))
     if settings.square:  # a square page must fit both maximums
         width = height = min(width, height)
-    return replace(settings, power_of_two=True, one_page=True, max_width=width, max_height=height)
+    # a minimum above the (rounded-down) maximum would make the page larger than the maximum
+    min_width = min(settings.min_width, width) if settings.min_width else settings.min_width
+    min_height = min(settings.min_height, height) if settings.min_height else settings.min_height
+    return replace(settings, power_of_two=True, one_page=True, max_width=width, max_height=height,
+                   min_width=min_width, min_height=min_height)
 
 
 def _premultiply(image: Image.Image) -> Image.Image:
@@ -460,6 +464,9 @@ def _one_page(images: dict[str, Image.Image], name: str, s: PackSettings, scale:
     best = attempt(scale)
     if best is None:
         low, high = 0.01, scale
+        best = attempt(low)  # rounding can let 1% fit where every larger probe fails
+        if best is None:
+            raise PackError(f"the images do not fit one {s.max_width}x{s.max_height} page even at 1% scale")
         while high - low > max(0.002, scale * 0.004):
             middle = (low + high) / 2
             found = attempt(middle)
@@ -467,8 +474,6 @@ def _one_page(images: dict[str, Image.Image], name: str, s: PackSettings, scale:
                 high = middle
             else:
                 low, best = middle, found
-        if best is None:
-            raise PackError(f"the images do not fit one {s.max_width}x{s.max_height} page even at 1% scale")
     return best
 
 
