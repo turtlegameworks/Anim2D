@@ -253,6 +253,11 @@ def test_gif_png_apng_psd_webp_jpeg(qapp, rig, tmp_path):
     corner = Image.open(jpeg[0]).getpixel((0, 0))
     assert corner[0] > 240 and corner[1] < 20
     packed = run("png", "packed", pack=True, pack_settings={"use_indexes": True})
+    notes: list[str] = []
+    small = MediaExport(kind="png", output=str(tmp_path / "small" / "p"), fps=10, pack=True,
+                        pack_settings={"max_width": 16, "max_height": 16})
+    export_media(rig, small, "wave", None, notes=notes)
+    assert len(notes) == 1 and "instead of 100%" in notes[0], "a scaled-down packed export says so"
     text = packed[0].read_text(encoding="utf-8")
     assert packed[0].suffix == ".atlas" and "wave\n" in text and "index: 9" in text
     big = run("png", "setup", msaa=4, bones=True, others=True, linear_filtering=False, export_type="setup")
@@ -364,6 +369,9 @@ def test_packer_dialogs(qapp, tmp_path):
     assert other.settings() == s, "the dialog shows what it was given"
     other._apply(spine_defaults())
     assert other.settings().scales == [] and not other.settings().square
+    export = TexturePackerSettingsDialog(s, export=True)
+    export._apply(PackSettings(power_of_two=False))  # Defaults / Load keep an export's Power of two locked on
+    assert export.pot.isChecked() and not export.pot.isEnabled()
     folder = tmp_path / "in"
     folder.mkdir()
     for name, img in list(images().items())[:3]:
