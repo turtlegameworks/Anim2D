@@ -61,11 +61,43 @@ def _self_test(window: EditorWindow, out_dir: Path) -> dict:
     if not tls.startswith("truststore"):
         raise RuntimeError(f"update checks would use {tls}, not the system's certificates")
     report["tls"] = tls
+    report["automation"] = _automation_check(window)
     report.update(inserted=result.prefix, bones=len(doc.bones), valid=doc.validate()[0] == [], videos=videos,
                   packed=[p.name for p in packed], unpacked=len(unpacked), ok=True)
     (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     doc.dirty = False
     return report
+
+
+def _automation_check(window: EditorWindow) -> dict:
+    """The AI & Automation server works in this build: it binds, answers MCP over HTTP, runs a command and
+    renders a picture."""
+    import json
+    import urllib.request
+    from ..automation.host import AutomationHost
+    host = AutomationHost(window=window)
+    if not host.start(0):
+        raise RuntimeError(f"automation server: {host.error}")
+    try:
+        request = urllib.request.Request(host.url, data=json.dumps({"jsonrpc": "2.0", "id": 1,
+                                                                    "method": "tools/list"}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20) as r:
+            tools = [t["name"] for t in json.loads(r.read())["result"]["tools"]]
+        results = {}
+        for tool, args in (("anim2d_inspect", {}), ("anim2d_view", {"size": 128}),
+                           ("anim2d_run", {"command": "help", "args": {"topic": "add_bone"}})):
+            reply = host.mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                     "params": {"name": tool, "arguments": args}})
+            result = reply.body["result"]
+            if result.get("isError"):
+                raise RuntimeError(f"automation {tool}: {result['content'][0]['text']}")
+            results[tool] = [c["type"] for c in result["content"]]
+    finally:
+        host.stop()
+    if "image" not in results["anim2d_view"]:
+        raise RuntimeError("automation: anim2d_view returned no picture")
+    return {"tools": tools, "commands": len(host.session.registry.commands), "results": results}
 
 
 def _write_failure(out_dir: Path) -> None:

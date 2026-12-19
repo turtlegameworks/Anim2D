@@ -8,7 +8,7 @@
 
 It only runs when you run it. Each build goes into its own folder,
 
-    dev-builds\\<date>-<time>-<commit>[-dirty]\\Anim2D-Dev.exe   (+ build_info.json, build.log)
+    dev-builds\\<date>-<time>-<commit>[-dirty]\\Anim2D-Dev.exe   (+ anim2d-cli.exe, build_info.json, build.log)
 
 and dev-builds\\ is ignored by git. The newest few are kept; a local post-commit hook (installed the
 first time, never committed) deletes them all when you commit, since they belong to the code before.
@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from build_exe import BUILD, ICON, PACKAGE, QT_EXCLUDES, ROOT, pyinstaller  # noqa: E402
+from build_exe import BUILD, ICON, PACKAGE, QT_EXCLUDES, ROOT, build_cli, pyinstaller  # noqa: E402
 
 BUILDS = ROOT / "dev-builds"
 WORK = BUILD / "dev"
@@ -174,6 +174,8 @@ def build(fx: bool, open_after: bool, keep: int) -> int:
                                                        (icon, "anim2d/assets"),
                                                        (work / "anim2d" / "build_info.json", "anim2d")],
                               excludes=QT_EXCLUDES, distpath=folder, icon=icon, work=work, log=log)
+            # anim2d-cli.exe next to it: AI assistants' stdio bridge and the command line, for this build
+            build_cli(folder, work, log, icon, data=[(work / "anim2d" / "build_info.json", "anim2d")])
         except subprocess.CalledProcessError:
             failed = True
         finally:

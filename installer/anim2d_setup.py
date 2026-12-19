@@ -32,6 +32,7 @@ from pathlib import Path
 
 APP_NAME = "Anim2D"
 PROGRAM = "Anim2D.exe"
+CLI = "anim2d-cli.exe"  # command line and stdio MCP bridge for AI assistants (anim2d.automation.cli)
 UNINSTALLER = "Uninstall Anim2D.exe"
 REGISTRY_KEY = "Anim2D"
 UNINSTALL_ROOT = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -72,7 +73,7 @@ def _read_version() -> str:
 
 VERSION = _read_version()
 ICON = "anim2d.ico"
-OWNED_FILES = {PROGRAM, UNINSTALLER, ICON}  # the only files install() ever creates
+OWNED_FILES = {PROGRAM, CLI, UNINSTALLER, ICON}  # the only files install() ever creates
 
 
 # --- locations ---------------------------------------------------------------------------
@@ -427,7 +428,8 @@ def install(target: Path, *, apps: list[str] | None = None, desktop: bool = True
 
     progress("Copying program…", 0.1)
     # The installer embeds a small uninstaller build of this script (no program inside).
-    for source, name in ((payload, PROGRAM), (bundled("uninstaller.exe"), UNINSTALLER), (bundled(ICON), ICON)):
+    for source, name in ((payload, PROGRAM), (bundled(CLI), CLI), (bundled("uninstaller.exe"), UNINSTALLER),
+                         (bundled(ICON), ICON)):
         if not source.is_file():
             continue
         _copy(source, target / name)

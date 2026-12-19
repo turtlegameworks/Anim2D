@@ -29,7 +29,8 @@ SITE = ROOT / "site"
 DOCS = ROOT / "docs"
 BLOB = f"{HOMEPAGE}/blob/main"
 # docs pages in sidebar order: (file stem, title)
-PAGES = [("install", "Install"), ("editor", "Editor guide"), ("fx_presets", "FX presets"),
+PAGES = [("install", "Install"), ("editor", "Editor guide"), ("automation", "AI & automation"),
+         ("fx_presets", "FX presets"),
          ("preset_authoring", "Preset authoring"), ("template_round_trip", "Template round trip")]
 
 PAGE = """<!doctype html>

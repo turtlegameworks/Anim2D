@@ -130,6 +130,8 @@ class EditorWindow(QMainWindow):
         self._watch_layer_files()
         self.load_reference()
         self.updates.schedule_startup_check()
+        self.automation = None
+        self._start_automation()
 
     # --- Setup / Animate interfaces ---------------------------------------------------------
 
@@ -1170,10 +1172,59 @@ class EditorWindow(QMainWindow):
         self._builder = MainWindow(self.library)
         self._builder.show()
 
+    # --- AI & automation (MCP server) ------------------------------------------------------------
+
+    def _start_automation(self) -> None:
+        """The MCP server assistants and anim2d-cli connect to (Settings > AI & Automation). ANIM2D_AUTOMATION=0
+        keeps it off for this run (tests set it)."""
+        import os
+        try:
+            from ..automation.host import AutomationHost, AutomationSettings
+            host = AutomationHost(window=self)
+            self.ai_button = QPushButton()
+            self.ai_button.setFlat(True)
+            self.ai_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.ai_button.clicked.connect(lambda: self.open_settings("AI & Automation"))
+            self.statusBar().addPermanentWidget(self.ai_button)
+            self._ai_reset = QTimer(self)
+            self._ai_reset.setSingleShot(True)
+            self._ai_reset.timeout.connect(self._show_ai_status)
+            host.status_changed.connect(lambda _text: self._show_ai_status())
+            host.activity.connect(self._ai_activity)
+            self.automation = host  # only once the status button is in place
+            settings = AutomationSettings.load(self.store)
+            if os.environ.get("ANIM2D_AUTOMATION") == "0":
+                settings.enabled = False
+            host.apply(settings)
+        except Exception:  # never keep the editor from starting
+            import logging
+            logging.getLogger(__name__).exception("could not start the automation server")
+
+    def set_automation(self, settings) -> None:
+        """Save and apply Settings > AI & Automation."""
+        settings.save(self.store)
+        if self.automation is not None:
+            self.automation.apply(settings)
+
+    def _show_ai_status(self) -> None:
+        host = self.automation
+        self.ai_button.setVisible(host.running or bool(host.error))
+        self.ai_button.setText("AI ●" if host.running else "AI ⚠")
+        self.ai_button.setToolTip(f"MCP server: {host.status_text()}. Click for Settings > AI & Automation.")
+
+    def _ai_activity(self, what: str) -> None:
+        if what in ("tools/list", "resources/list", "initialize", "server/discover", "ping", "prompts/list",
+                    "resources/templates/list", "notifications/initialized"):
+            return
+        self.ai_button.setText(f"AI: {what}")
+        self._ai_reset.start(4000)
+
     def closeEvent(self, event) -> None:
         if not self._confirm_discard():
             event.ignore()
             return
+        if self.automation is not None:
+            self.automation.stop()
         self.store.setValue("geometry", self.saveGeometry())
         self.store.setValue(f"layout3/{self.state.mode}", self.saveState())
         super().closeEvent(event)

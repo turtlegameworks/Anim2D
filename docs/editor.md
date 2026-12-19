@@ -471,6 +471,7 @@ Cancel puts Appearance back the way it was.
 | Shortcuts | Opens the keyboard shortcut editor and the list of current keys |
 | Updates | Your version, the last check, **Check now**, **Install update** when one is waiting, the daily check on or off, and stop skipping a version you skipped |
 | Plugins | The built-in integrations for now: the Unity bridge and your FX templates folder. Plugin support is planned |
+| AI & Automation | Lets AI assistants and scripts control Anim2D (on by default), the port, **Allow Python scripts**, and the setup to copy for your assistant; see [AI & automation](automation.md) |
 | About | Version, links to the website, bug reports and release notes, the licence, and **Copy system info** for bug reports |
 
 **Updates.** Installed copies check GitHub once a day, a few seconds after starting. When a release is

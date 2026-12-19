@@ -44,6 +44,7 @@ It is a single program, for Windows and macOS, with two modes:
 | **Animation** | Dopesheet and bezier graph editor, ease presets, retiming, motion paths, onion skinning, crossfade preview, events with audio, reference footage for rotoscoping |
 | **Tools** | Auto-rig, physics baking, mirror, pose tools, frame sequences, PSD / OpenRaster import with live resync, command search, customisable shortcuts, themes |
 | **Export** | Texture packer and unpacker, GIF, APNG, WebP, MP4, AVI, MOV, PSD and PNG / JPEG sequences, plus a Unity bridge that exports straight into a spine-unity project |
+| **AI & automation** | A built-in MCP server and `anim2d-cli`, so Claude, ChatGPT, Gemini, Cursor and other assistants or scripts can rig, animate and export ([guide](docs/automation.md)) |
 | **FX** | 37 parametric presets ([catalogue](docs/fx_presets.md)), your own templates registered from Spine exports ([round trip](docs/template_round_trip.md)), deterministic seeded generation |
 
 ## Install
@@ -201,6 +202,7 @@ Without a clone, **Actions → Release → Run workflow** on `main` does the sam
 
 ```text
 src/anim2d/
+  automation/      MCP server, command catalog and anim2d-cli for AI assistants and scripts
   editor/          the editor: document model, viewport, panels, timeline, tools, exporters
   formats/         skeletal animation formats, atlas packer, project file reader
   preview/         pose evaluator, constraint solver, mesh and Qt renderer

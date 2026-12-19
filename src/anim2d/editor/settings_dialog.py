@@ -1,8 +1,8 @@
 """File > Settings (F12): every preference in one window, one page per topic.
 
-General · Appearance · Shortcuts · Updates · Plugins · About. Pages that act on the editor (Appearance,
-Shortcuts, Updates, Plugins) need the EditorWindow; without one (tests, other hosts) only General and
-About are shown. Appearance changes show at once and Cancel puts them back.
+General · Appearance · Shortcuts · Updates · Plugins · AI & Automation · About. Pages that act on the editor
+(Appearance, Shortcuts, Updates, Plugins, AI & Automation) need the EditorWindow; without one (tests, other
+hosts) only General and About are shown. Appearance changes show at once and Cancel puts them back.
 """
 
 from __future__ import annotations
@@ -13,14 +13,18 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QMessageBox, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from ..resources import APP_NAME, DOCS_URL, HOMEPAGE, VERSION, WEBSITE, logo_path, system_description
 from . import document
 from .form_widgets import SliderField, section
 
-PAGES = ("General", "Appearance", "Shortcuts", "Updates", "Plugins", "About")
+PAGES = ("General", "Appearance", "Shortcuts", "Updates", "Plugins", "AI & Automation", "About")
+AI_CLIENTS = (("Claude Code", "claude-code"), ("Claude Desktop", "claude-desktop"), ("Codex (OpenAI)", "codex"),
+              ("Cursor", "cursor"), ("VS Code (Copilot)", "vscode"), ("Gemini CLI", "gemini"),
+              ("Windsurf", "windsurf"), ("Other: start a program (stdio)", "stdio"), ("Other: URL (HTTP)", "http"))
 MUTED = "color: #8f8f8f;"
 
 
@@ -113,6 +117,8 @@ class SettingsDialog(QDialog):
             pages["Shortcuts"] = self._shortcuts()
             pages["Updates"] = self._updates()
             pages["Plugins"] = self._plugins()
+            if getattr(window, "automation", None) is not None:
+                pages["AI & Automation"] = self._automation()
         pages["About"] = self._about()
         for name in PAGES:
             if name in pages:
@@ -281,6 +287,79 @@ class SettingsDialog(QDialog):
                      _note(f"Your own FX, registered from Spine exports, are kept in {templates}."),
                      _buttons_row(importer, folder))
 
+    def _automation(self) -> QWidget:
+        """Settings > AI & Automation: the MCP server that lets assistants (Claude, ChatGPT/Codex, Gemini,
+        Cursor, ...) and anim2d-cli drive the editor."""
+        from ..automation.host import default_port
+        host = self.window_.automation
+        current = host.settings
+        self.ai_enabled = QCheckBox("Let AI assistants and scripts control Anim2D (MCP server)")
+        self.ai_enabled.setChecked(current.enabled)
+        self.ai_port = QSpinBox()
+        self.ai_port.setRange(1024, 65535)
+        self.ai_port.setValue(current.effective_port)
+        self.ai_port.setToolTip("Change it if another program uses this port. Assistants set up with the old "
+                                "port need the new address.")
+        reset = QPushButton(f"Default ({default_port()})")
+        reset.clicked.connect(lambda: self.ai_port.setValue(default_port()))
+        port_row = QWidget()
+        row = QHBoxLayout(port_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.ai_port)
+        row.addWidget(reset)
+        row.addStretch(1)
+        self.ai_scripts = QCheckBox("Allow Python scripts (anim2d_python)")
+        self.ai_scripts.setChecked(current.allow_scripts)
+        self.ai_scripts.setToolTip("Assistants can then run any Python code inside Anim2D, with your user's "
+                                   "rights on this computer. Leave it off unless you need it.")
+        self.ai_status = QLabel(host.status_text())
+        self.ai_status.setWordWrap(True)
+        self.ai_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        host.status_changed.connect(self._ai_status_changed)
+        self.finished.connect(lambda _result: _disconnect(host.status_changed, self._ai_status_changed))
+        form = QFormLayout()
+        form.addRow("Port:", port_row)
+        form.addRow("Status:", self.ai_status)
+        self.ai_client = QComboBox()
+        for label, key in AI_CLIENTS:
+            self.ai_client.addItem(label, key)
+        self.ai_setup = QPlainTextEdit()
+        self.ai_setup.setReadOnly(True)
+        self.ai_setup.setMinimumHeight(110)
+        self.ai_setup.setStyleSheet("font-family: monospace;")
+        self.ai_setup_note = _note("")
+        copy = QPushButton("Copy")
+        copy.clicked.connect(lambda: (QGuiApplication.clipboard().setText(self.ai_setup.toPlainText()),
+                                      copy.setText("Copied")))
+        self.ai_client.currentIndexChanged.connect(lambda: (self._ai_refresh_setup(), copy.setText("Copy")))
+        self.ai_port.valueChanged.connect(self._ai_refresh_setup)
+        self._ai_refresh_setup()
+        return _page(section("AI & Automation"),
+                     _note("Anim2D runs a Model Context Protocol (MCP) server while it is open, so AI assistants "
+                           "can build rigs, animate, optimize and export for you: every action of the editor, "
+                           "shown live and undoable. It only answers programs on this computer (127.0.0.1)."),
+                     self.ai_enabled, form, self.ai_scripts,
+                     section("Connect an assistant"), self.ai_client, self.ai_setup, self.ai_setup_note,
+                     _buttons_row(copy),
+                     _note("Assistants learn the rest from Anim2D itself: its anim2d_help tool, or "
+                           f"http://127.0.0.1:{current.effective_port}/llms.txt. Scripts can use the anim2d-cli "
+                           "command (anim2d-cli help)."))
+
+    def _ai_refresh_setup(self) -> None:
+        from ..automation.cli import config_snippet
+        code, note = config_snippet(self.ai_client.currentData(), self.ai_port.value())
+        self.ai_setup.setPlainText(code)
+        self.ai_setup_note.setText(note.replace("\n", "<br>"))
+
+    def _ai_status_changed(self, text: str) -> None:
+        self.ai_status.setText(text)
+
+    def automation_settings(self):
+        from ..automation.host import AutomationSettings, default_port
+        port = self.ai_port.value()
+        return AutomationSettings(enabled=self.ai_enabled.isChecked(), port=0 if port == default_port() else port,
+                                  allow_scripts=self.ai_scripts.isChecked())
+
     def _open_folder(self, folder) -> None:
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -338,9 +417,18 @@ class SettingsDialog(QDialog):
     def accept(self) -> None:
         if self.window_ is not None:
             self.window_.updates.auto_check = self.auto_check.isChecked()
+            if hasattr(self, "ai_enabled"):
+                self.window_.set_automation(self.automation_settings())
         super().accept()
 
     def reject(self) -> None:
         if self.appearance is not None:
             self.appearance.revert()
         super().reject()
+
+
+def _disconnect(signal, slot) -> None:
+    try:
+        signal.disconnect(slot)
+    except (RuntimeError, TypeError):  # already gone
+        pass

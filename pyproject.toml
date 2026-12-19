@@ -41,6 +41,7 @@ Issues = "https://github.com/turtlegameworks/Anim2D/issues"
 
 [project.scripts]
 anim2d-fx = "anim2d.cli:main"
+anim2d-cli = "anim2d.automation.cli:main"
 
 [project.gui-scripts]
 anim2d = "anim2d.editor.app:main"
