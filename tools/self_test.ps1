@@ -43,8 +43,10 @@ foreach ($mode in @("editor", "fx")) {
 # command through it, and stops it when the command ends.
 $cli = Join-Path (Split-Path $program) "anim2d-cli.exe"
 if (Test-Path $cli) {
+    $env:ANIM2D_PROGRAM = $program  # the build under test, not another Anim2D next to it
     $out = & $cli --new --json run add_bone parent=root name=selftest y=10 length=20 2>&1 | Out-String
     $code = $LASTEXITCODE
+    Remove-Item Env:ANIM2D_PROGRAM
     if ($code -ne 0 -or $out -notmatch '"ok": true') {
         Write-Host "::error::anim2d-cli self-test failed (exit code $code)"
         Write-Host $out

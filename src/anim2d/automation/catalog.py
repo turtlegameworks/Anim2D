@@ -575,7 +575,9 @@ def _export(reg: Registry) -> None:
         settings = settings or atlas.PackSettings()
         outputs = {(settings.atlas_extension or ".atlas").lower(), ".png", ".jpg", ".jpeg"}
         if Path(output_dir).is_dir():  # the atlas and its pages: <name><ext>, <name>.png, <name>2.png, ...
-            _refuse_overwrite([p for p in Path(output_dir).iterdir() if p.is_file() and p.name.startswith(name)
+            # compared without case: on Windows and macOS HERO.json is the file hero.json would replace
+            _refuse_overwrite([p for p in Path(output_dir).iterdir() if p.is_file()
+                               and p.name.lower().startswith(name.lower())
                                and (p.suffix.lower() in outputs or p.name.lower().endswith(tuple(outputs)))],
                               overwrite)
         files = atlas.pack_folder(input_dir, output_dir, name, settings)

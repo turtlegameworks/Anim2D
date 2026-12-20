@@ -81,7 +81,8 @@ anim2d-cli repl
 ```
 
 `--new` runs the command in a hidden Anim2D of its own with a fresh project, stopped when the command ends,
-instead of the Anim2D you have open. Image results never replace an existing file unless you add `--overwrite`.
+instead of the Anim2D you have open. It starts the Anim2D program installed next to anim2d-cli; set the
+`ANIM2D_PROGRAM` environment variable to the path of another Anim2D program to start that one. Image results never replace an existing file unless you add `--overwrite`.
 `--json` prints machine-readable output. The exit code is 0 on success, 1 when a command fails and 2 when
 Anim2D can't be reached. `anim2d-cli skill` prints a `SKILL.md` for agents that use skills.
 

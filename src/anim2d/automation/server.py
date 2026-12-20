@@ -234,6 +234,9 @@ class _Handler(BaseHTTPRequestHandler):
                        {"Connection": "close"})
             return
         raw = self.rfile.read(length)
+        if not self.server_ref.running:  # turned off while the body was arriving: run nothing
+            self._allowed()
+            return
         try:
             message = json.loads(raw.decode("utf-8") or "null")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:

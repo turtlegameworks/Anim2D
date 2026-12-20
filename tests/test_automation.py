@@ -592,13 +592,14 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_settings_page_starts_and_stops_the_server(qapp, tmp_path):
+def test_settings_page_starts_and_stops_the_server(qapp, tmp_path, monkeypatch):
     from PySide6.QtCore import QSettings
     from anim2d.editor.main_window import EditorWindow
     from anim2d.editor.settings_dialog import PAGES, SettingsDialog
     w = EditorWindow(Document(), settings_store=QSettings(str(tmp_path / "e.ini"), QSettings.Format.IniFormat))
     try:
         assert w.automation is not None and not w.automation.running  # tests keep it off (ANIM2D_AUTOMATION=0)
+        monkeypatch.delenv("ANIM2D_AUTOMATION")  # a run that allows it: Settings turn it on
         dialog = SettingsDialog(w.settings, w, window=w, page="AI & Automation")
         assert dialog.page_names() == list(PAGES) and dialog.nav.currentItem().text() == "AI & Automation"
         port = _free_port()
@@ -704,3 +705,97 @@ def test_launcher_help_and_version(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["Anim2D", "--version"])
     assert launcher.main() == 0
     assert capsys.readouterr().out.strip() == __version__
+
+
+def test_a_script_that_edits_before_its_first_checkpoint_undoes_in_one_step(session):
+    session.allow_scripts = True
+    doc = session.doc
+    code = "doc.data['skeleton']['fps'] = 24\ndoc.add_bone('root', name='late')\ndoc.data['skeleton']['fps'] = 12"
+    assert session.run("script.python", {"code": code}).ok and doc.undo_label() == "Python script"
+    assert session.run("undo", {}).ok
+    assert doc.fps == 30 and not doc.has_bone("late")
+
+
+def test_rollback_after_switching_skeletons_keeps_the_bindings(session):
+    doc = session.doc
+    doc.extra_bound_bones = {("default", "slot", "mesh"): {"root"}}
+    doc.bind_poses = {("default", "slot", "mesh"): {"root": {"x": 1}}}
+    out = session.batch([{"command": "add_skeleton", "args": {"name": "extra", "switch": True}}, {"command": "nope"}])
+    assert out[-1].rolled_back and doc.skeleton_name != "extra"
+    assert doc.extra_bound_bones == {("default", "slot", "mesh"): {"root"}}
+    assert doc.bind_poses == {("default", "slot", "mesh"): {"root": {"x": 1}}}
+
+
+def test_fx_insert_is_not_part_of_an_atomic_batch(session):
+    out = session.batch([{"command": "add_bone", "args": {"parent": "root"}},
+                         {"command": "fx.insert", "args": {"preset": "x"}}])
+    assert len(out) == 1 and "atomic" in out[0].error and len(session.doc.bones) == 1
+
+
+def test_atlas_names_are_compared_without_case(session, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "HERO.json").write_text("keep")
+    result = session.run("atlas.pack_folder", {"input_dir": str(tmp_path), "output_dir": str(out), "name": "hero",
+                                               "settings": {"atlas_extension": ".json"}})
+    assert not result.ok and "overwrite" in result.error and (out / "HERO.json").read_text() == "keep"
+
+
+def test_a_request_still_arriving_when_the_server_stops_is_not_run(server, session):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "anim2d_run", "arguments": {"command": "add_bone",
+                                                                     "args": {"parent": "root", "name": "late"}}}})
+    import time
+    with socket.create_connection(("127.0.0.1", server.port), timeout=30) as conn:
+        conn.sendall((f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nContent-Type: application/json\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n").encode())
+        time.sleep(0.3)  # the server has passed its checks and waits for the body
+        httpd = server.httpd
+        server.httpd = None  # as stop() does first
+        try:
+            conn.sendall(body.encode())
+            reply = conn.recv(4096).decode()
+        finally:
+            server.httpd = httpd
+    assert reply.startswith("HTTP/1.0 503") or reply.startswith("HTTP/1.1 503")
+    assert not session.doc.has_bone("late")
+
+
+def test_headless_start_stops_a_server_that_closes_its_output(monkeypatch):
+    from anim2d.automation import client
+    script = "import os, time; os.close(1); time.sleep(30)"
+    monkeypatch.setattr(client, "server_command", lambda: [sys.executable, "-c", script])
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*a, **k):
+        started.append(real_popen(*a, **k))
+        return started[-1]
+    monkeypatch.setattr(client.subprocess, "Popen", popen)
+    with pytest.raises(client.ClientError, match="exited"):
+        client.start_headless(timeout=20)
+    assert started and started[0].poll() is not None  # stopped and reaped, not left running
+
+
+def test_the_program_to_start_can_be_chosen(monkeypatch, tmp_path):
+    from anim2d.automation import client
+    program = tmp_path / "Anim2D-test"
+    program.write_text("")
+    monkeypatch.setenv("ANIM2D_PROGRAM", str(program))
+    assert client.server_command() == [str(program), "--automation-server"]
+    monkeypatch.setenv("ANIM2D_PROGRAM", str(tmp_path / "missing"))
+    with pytest.raises(client.ClientError, match="ANIM2D_PROGRAM"):
+        client.server_command()
+
+
+def test_settings_keep_the_server_off_for_a_run_that_turned_it_off(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from anim2d.automation.host import AutomationSettings
+    from anim2d.editor.main_window import EditorWindow
+    monkeypatch.setenv("ANIM2D_AUTOMATION", "0")
+    w = EditorWindow(Document(), settings_store=QSettings(str(tmp_path / "e.ini"), QSettings.Format.IniFormat))
+    try:
+        w.set_automation(AutomationSettings(enabled=True, port=_free_port()))
+        assert not w.automation.running and w.automation.settings.enabled  # saved as on, off for this run
+    finally:
+        w.close()

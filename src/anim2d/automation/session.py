@@ -10,6 +10,7 @@ server.py hands calls over with an executor).
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import logging
@@ -207,7 +208,7 @@ def _describe(exc: Exception) -> str:
 # script can do anything). Refused inside an atomic batch.
 NOT_UNDOABLE = {"project.new", "project.open", "project.save", "project.save_copy", "export.media", "export.video",
                 "export.frames", "export.unity", "export_spine_json", "atlas.pack_folder", "atlas.unpack",
-                "fx.generate", "import.import_psd", "import.resync_layers", "script.python"}
+                "fx.generate", "fx.insert", "import.import_psd", "import.resync_layers", "script.python"}
 
 
 class _Mark:
@@ -225,6 +226,7 @@ class _Mark:
         self.path = doc.path
         self.settings = json.dumps(to_json(doc.project_settings))
         self.order = list(doc._skeleton_order)
+        self.bindings = copy.deepcopy((doc.extra_bound_bones, doc.bind_poses))
         self.others = {name: (json.dumps(data), list(undo), list(redo))
                        for name, (data, undo, redo) in doc.other_skeletons.items()}
 
@@ -248,6 +250,7 @@ class _Mark:
         doc.other_skeletons = {name: (json.loads(data), list(undo), list(redo))
                                for name, (data, undo, redo) in self.others.items()}
         doc._skeleton_order[:] = self.order
+        doc.extra_bound_bones, doc.bind_poses = copy.deepcopy(self.bindings)
         doc.project_settings = json.loads(self.settings)
         doc.images_dir = self.images_dir
         doc.path = self.path
@@ -258,7 +261,8 @@ class _Mark:
 
     def record(self, doc, label: str | None = None) -> None:
         """Make the edits since the mark one undo step: steps recorded by the commands are folded into one
-        (named label, else the last step's name); a change made without recording one gets one."""
+        (named label, else the last step's name) that goes back to the state at the mark, so edits made
+        before a command's first checkpoint are undone too; a change made without recording one gets one."""
         if doc is not self.doc or doc.skeleton_name != self.skeleton:
             return  # switched skeletons: each keeps its own history
         before = {id(entry) for entry in self.undo}
@@ -273,7 +277,7 @@ class _Mark:
             doc._redo.clear()
             doc.revision += 1
             doc.dirty = True
-        elif len(new) == 1 and label is None:
+        elif len(new) == 1 and label is None and new[0][1] == self.snapshot:
             return
-        doc._undo[:] = old[-(UNDO_LIMIT - 1):] + [(label or new[-1][0], new[0][1])]
+        doc._undo[:] = old[-(UNDO_LIMIT - 1):] + [(label or new[-1][0], self.snapshot)]
         doc.notify()  # the History panel shows the one step

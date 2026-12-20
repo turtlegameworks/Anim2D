@@ -1177,8 +1177,6 @@ class EditorWindow(QMainWindow):
     def _start_automation(self) -> None:
         """The MCP server assistants and anim2d-cli connect to (Settings > AI & Automation). ANIM2D_AUTOMATION=0
         keeps it off for this run (tests set it)."""
-        import dataclasses
-        import os
         try:
             from ..automation.host import AutomationHost, AutomationSettings
             host = AutomationHost(window=self)
@@ -1193,12 +1191,7 @@ class EditorWindow(QMainWindow):
             host.status_changed.connect(lambda _text: self._show_ai_status())
             host.activity.connect(self._ai_activity)
             self.automation = host  # only once the status button is in place
-            settings = AutomationSettings.load(self.store)
-            if os.environ.get("ANIM2D_AUTOMATION") == "0":  # off for this run only: the saved choice stays
-                host.apply(dataclasses.replace(settings, enabled=False))
-                host.settings = settings
-            else:
-                host.apply(settings)
+            self._apply_automation(AutomationSettings.load(self.store))
         except Exception:  # never keep the editor from starting
             import logging
             logging.getLogger(__name__).exception("could not start the automation server")
@@ -1207,7 +1200,19 @@ class EditorWindow(QMainWindow):
         """Save and apply Settings > AI & Automation."""
         settings.save(self.store)
         if self.automation is not None:
-            self.automation.apply(settings)
+            self._apply_automation(settings)
+
+    def _apply_automation(self, settings) -> None:
+        """ANIM2D_AUTOMATION=0 keeps the server off for this run, also after Settings is accepted; the saved
+        choice (shown in Settings) stays as it is."""
+        import dataclasses
+        import os
+        host = self.automation
+        if os.environ.get("ANIM2D_AUTOMATION") == "0":
+            host.apply(dataclasses.replace(settings, enabled=False))
+            host.settings = settings
+        else:
+            host.apply(settings)
 
     def _show_ai_status(self) -> None:
         host = self.automation

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import itertools
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -115,7 +116,13 @@ def _forget(info: dict[str, Any]) -> None:
 
 
 def server_command() -> list[str]:
-    """How to start a headless server: the Anim2D program next to this one, or this Python."""
+    """How to start a headless server: the program named by ANIM2D_PROGRAM, else the Anim2D program next to
+    this one, or this Python."""
+    chosen = os.environ.get("ANIM2D_PROGRAM", "").strip()
+    if chosen:
+        if not Path(chosen).is_file():
+            raise ClientError(f"ANIM2D_PROGRAM names {chosen}, which isn't a file.")
+        return [chosen, "--automation-server"]
     if getattr(sys, "frozen", False):
         exe = Path(sys.executable)
         names = ["Anim2D.exe", "Anim2D-Dev.exe"] if sys.platform == "win32" else ["Anim2D", "Anim2D-Dev"]
@@ -165,7 +172,7 @@ def start_headless(idle_timeout: int = 900, timeout: float = 60.0, extra: list[s
         except queue.Empty:
             continue
         if not line:
-            proc.wait(5) if proc.poll() is None else None
+            stop_process(proc)  # it closed its output: it may still be alive, so stop it for sure
             raise ClientError(f"Anim2D's headless server exited (code {proc.returncode}). Is Anim2D installed "
                               "correctly? Try running Anim2D once.")
         if line.startswith("ANIM2D_AUTOMATION "):
@@ -274,4 +281,8 @@ def stop_process(proc: subprocess.Popen | None) -> None:
             proc.wait(5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            try:
+                proc.wait(5)  # reap it, so it doesn't linger as a zombie
+            except subprocess.TimeoutExpired:
+                pass
 
