@@ -125,8 +125,7 @@ class AutomationHost(QObject):
         self.settings = AutomationSettings()
         self.session = Session(state=state, window=window, library=library)
         self.executor = QtExecutor(self)
-        self.mcp = McpServer(lambda fn: self.executor.call(lambda: self._guarded(fn)),
-                             allow_scripts=lambda: self.session.allow_scripts)
+        self.mcp = self._mcp_for([])  # the running server's (this one refuses everything)
         self.kind = kind
         self.server: AutomationServer | None = None
         self.error = ""
@@ -135,9 +134,16 @@ class AutomationHost(QObject):
     def running(self) -> bool:
         return self.server is not None and self.server.running
 
-    def _guarded(self, fn):
-        """On the main thread: a call accepted before the server was turned off doesn't run."""
-        if not self.running:
+    def _mcp_for(self, owner: list) -> McpServer:
+        """The MCP handler of one server (owner holds it once made): its calls only run while that very
+        server is the one running, not after it was stopped or replaced (a port change)."""
+        return McpServer(lambda fn: self.executor.call(lambda: self._guarded(fn, owner[0] if owner else None)),
+                         allow_scripts=lambda: self.session.allow_scripts)
+
+    def _guarded(self, fn, server: AutomationServer | None):
+        """On the main thread: a call accepted by a server that was turned off or replaced since doesn't run
+        (calls wait while a dialog such as Settings is open, and Settings can move the server)."""
+        if server is None or server is not self.server or not self.running:
             from .mcp import McpError
             raise McpError(-32000, "Anim2D's automation server was turned off", status=503)
         return fn(self.session)
@@ -162,7 +168,9 @@ class AutomationHost(QObject):
 
     def start(self, port: int) -> bool:
         from .docs import llms_txt
-        server = AutomationServer(self.mcp, port, self.kind, docs=lambda: llms_txt(self.session.registry),
+        owner: list = []
+        mcp = self._mcp_for(owner)
+        server = AutomationServer(mcp, port, self.kind, docs=lambda: llms_txt(self.session.registry),
                                   status=self._status, on_request=self.activity.emit)
         try:
             server.start()
@@ -173,8 +181,9 @@ class AutomationHost(QObject):
             log.warning("automation server: %s", self.error)
             self.server = None
             return False
+        owner.append(server)
         self.error = ""
-        self.server = server
+        self.server, self.mcp = server, mcp
         return True
 
     def stop(self) -> None:

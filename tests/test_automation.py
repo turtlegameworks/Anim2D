@@ -216,7 +216,7 @@ def test_automation_waits_for_dialogs_and_stops_when_turned_off(qapp):
     from anim2d.automation.mcp import McpError
     host = AutomationHost()
     with pytest.raises(McpError, match="turned off"):
-        host._guarded(lambda session: "ran")
+        host._guarded(lambda session: "ran", None)
     # A call that arrives while the user has a dialog open waits until it is closed.
     import time
     dialog = QDialog()
@@ -799,3 +799,37 @@ def test_settings_keep_the_server_off_for_a_run_that_turned_it_off(qapp, tmp_pat
         assert not w.automation.running and w.automation.settings.enabled  # saved as on, off for this run
     finally:
         w.close()
+
+
+def test_a_call_from_a_replaced_server_does_not_run(qapp):
+    import time
+    import shiboken6
+    from anim2d.automation.host import AutomationHost, AutomationSettings
+    from anim2d.automation.mcp import McpError
+    host = AutomationHost()
+    try:
+        host.apply(AutomationSettings(enabled=True, port=_free_port()))
+        old = host.mcp
+        host.apply(AutomationSettings(enabled=True, port=_free_port()))  # Settings moved it to another port
+        assert host.running and host.mcp is not old
+
+        def through(mcp):
+            done = []
+
+            def work():
+                try:
+                    done.append(mcp.call(lambda session: "ran"))
+                except McpError as exc:
+                    done.append(exc)
+            worker = threading.Thread(target=work)
+            worker.start()
+            end = time.monotonic() + 5
+            while not done and time.monotonic() < end:
+                qapp.processEvents()
+            worker.join(5)
+            return done[0]
+        assert isinstance(through(old), McpError)  # queued for the old server: refused
+        assert through(host.mcp) == "ran"  # the new one still works
+    finally:
+        host.stop()
+        shiboken6.delete(host)
