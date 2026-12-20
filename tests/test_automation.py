@@ -802,34 +802,51 @@ def test_settings_keep_the_server_off_for_a_run_that_turned_it_off(qapp, tmp_pat
 
 
 def test_a_call_from_a_replaced_server_does_not_run(qapp):
+    """A call queued while Settings is open doesn't run on the server Settings put in its place."""
     import time
     import shiboken6
+    from PySide6.QtWidgets import QDialog
     from anim2d.automation.host import AutomationHost, AutomationSettings
     from anim2d.automation.mcp import McpError
     host = AutomationHost()
+    dialog = QDialog()
+
+    def spin(until, seconds):
+        end = time.monotonic() + seconds
+        while not until() and time.monotonic() < end:
+            qapp.processEvents()
+
+    def start_call(mcp):
+        done = []
+
+        def work():
+            try:
+                done.append(mcp.call(lambda session: "ran"))
+            except McpError as exc:
+                done.append(exc)
+        worker = threading.Thread(target=work)
+        worker.start()
+        return done, worker
     try:
         host.apply(AutomationSettings(enabled=True, port=_free_port()))
         old = host.mcp
+        dialog.setModal(True)
+        dialog.show()  # Settings is open: calls wait
+        qapp.processEvents()
+        queued, worker = start_call(old)
+        spin(lambda: False, 0.3)
+        assert not queued  # still waiting for the dialog
         host.apply(AutomationSettings(enabled=True, port=_free_port()))  # Settings moved it to another port
         assert host.running and host.mcp is not old
-
-        def through(mcp):
-            done = []
-
-            def work():
-                try:
-                    done.append(mcp.call(lambda session: "ran"))
-                except McpError as exc:
-                    done.append(exc)
-            worker = threading.Thread(target=work)
-            worker.start()
-            end = time.monotonic() + 5
-            while not done and time.monotonic() < end:
-                qapp.processEvents()
-            worker.join(5)
-            return done[0]
-        assert isinstance(through(old), McpError)  # queued for the old server: refused
-        assert through(host.mcp) == "ran"  # the new one still works
+        dialog.close()
+        spin(lambda: queued, 5)
+        worker.join(5)
+        assert len(queued) == 1 and isinstance(queued[0], McpError)  # queued for the old server: refused
+        fresh, worker = start_call(host.mcp)
+        spin(lambda: fresh, 5)
+        worker.join(5)
+        assert fresh == ["ran"]  # the new one still works
     finally:
         host.stop()
+        shiboken6.delete(dialog)
         shiboken6.delete(host)
