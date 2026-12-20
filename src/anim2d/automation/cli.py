@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import DEFAULT_PORT
-from .client import ClientError, McpClient, connect, find_server, probe, stop_process
+from .client import ClientError, McpClient, NotSent, connect, find_server, probe, stop_process
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
@@ -114,14 +114,23 @@ def _print_result(ok: bool, text: str, as_json: bool) -> None:
     print(text, file=stream)
 
 
-def _save_images(images: list[bytes], out: str | None) -> list[str]:
+def _save_images(images: list[bytes], out: str | None, overwrite: bool = False) -> list[str]:
+    """Write PNG results. An existing file is only replaced with overwrite; without --out a free name is
+    chosen (anim2d-view.png, anim2d-view-2.png, ...). Raises OSError (FileExistsError) otherwise."""
     written = []
     for i, png in enumerate(images):
         path = Path(out or "anim2d-view.png")
         if i:
             path = path.with_name(f"{path.stem}_{i}{path.suffix}")
+        if out is None and not overwrite:
+            stem, n = path.stem, 2
+            while path.exists():
+                path, n = path.with_name(f"{stem}-{n}{path.suffix}"), n + 1
+        if path.exists() and not overwrite:
+            raise FileExistsError(f"{path} already exists (add --overwrite to replace it)")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(png)
+        with open(path, "wb" if overwrite else "xb") as f:
+            f.write(png)
         written.append(str(path))
     return written
 
@@ -168,9 +177,12 @@ def run_stdio_bridge(url: str | None, port: int | None) -> int:
             try:
                 try:
                     status, body = ensure().post(message)
-                except ClientError:
-                    client = None  # Anim2D went away: find it again (or start a hidden one) and retry once
+                except NotSent:
+                    client = None  # Anim2D went away before this reached it: find it again (or start one), retry
                     status, body = ensure().post(message)
+                except ClientError:
+                    client = None  # it may have run: never send it twice, but reconnect for the next message
+                    raise
             except ClientError as exc:
                 if isinstance(message, dict) and "id" in message:
                     write({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32000, "message": str(exc)}})
@@ -325,6 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="Anim2D's automation port (default: find it)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--no-start", action="store_true", help="fail instead of starting a hidden Anim2D")
+    p.add_argument("--new", action="store_true",
+                   help="use a hidden Anim2D of its own (a fresh project), stopped when the command ends")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="is Anim2D running, where")
     h = sub.add_parser("help", help="documentation: overview, a command, a group, a topic")
@@ -340,12 +354,14 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("pairs", nargs="*", metavar="key=value")
     r.add_argument("--args", help="arguments as one JSON object")
     r.add_argument("--out", help="where to write an image result (view.render)")
+    r.add_argument("--overwrite", action="store_true", help="replace an existing --out file")
     b = sub.add_parser("batch", help="run a JSON list of steps (one undo step)")
     b.add_argument("file", help="JSON file with [{\"command\": ..., \"args\": {...}}, ...], or - for stdin")
     b.add_argument("--no-atomic", action="store_true", help="keep going after a failing step")
     b.add_argument("--label", default="", help="undo step name")
     v = sub.add_parser("view", help="render the pose to a PNG")
-    v.add_argument("--out", default="anim2d-view.png")
+    v.add_argument("--out", help="PNG to write (default: anim2d-view.png, or the next free name)")
+    v.add_argument("--overwrite", action="store_true", help="replace an existing --out file")
     v.add_argument("--animation")
     v.add_argument("--time", type=float)
     v.add_argument("--size", type=int, default=512)
@@ -396,8 +412,18 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("Anim2D is not running, or its AI server is off (Settings > AI & Automation).")
         return EXIT_OK if info else EXIT_FAILED
+    args.proc = None
     try:
-        client, _ = connect(args.url, args.port, start=not args.no_start, detach=True)
+        return _command(args)
+    finally:
+        stop_process(args.proc)  # --new: its own hidden Anim2D
+
+
+def _command(args: argparse.Namespace) -> int:
+    """The commands that talk to Anim2D."""
+    try:
+        client, args.proc = connect(args.url, args.port, start=not args.no_start, detach=not args.new,
+                                    new=args.new)
         if args.cmd == "repl":
             return run_repl(client, args.json)
         images: list[bytes] = []
@@ -416,7 +442,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "run":
             run_args = parse_pairs(args.pairs)
             if args.args:
-                run_args.update(json.loads(args.args))
+                extra = json.loads(args.args)
+                if not isinstance(extra, dict):
+                    print('anim2d-cli: --args must be a JSON object, like {"name": "arm"}', file=sys.stderr)
+                    return EXIT_USAGE
+                run_args.update(extra)
             ok, text, images = client.tool("anim2d_run", {"command": args.command, "args": run_args})
             out = args.out
         elif args.cmd == "batch":
@@ -440,7 +470,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"anim2d-cli: {exc}", file=sys.stderr)
         return EXIT_USAGE
     if images:
-        written = _save_images(images, out)
+        try:
+            written = _save_images(images, out, getattr(args, "overwrite", False))
+        except OSError as exc:
+            print(f"anim2d-cli: could not write the image: {exc}", file=sys.stderr)
+            return EXIT_FAILED
         if args.json:
             try:
                 value = json.loads(text) if text else {}

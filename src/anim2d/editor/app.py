@@ -159,7 +159,8 @@ def main() -> int:
         except Exception:  # report any failure of the build check
             _write_failure(Path(sys.argv[2]))
             return 1
-    files = [a for a in sys.argv[1:] if not a.startswith("-")]  # options (macOS adds some) are not files
+    # Options (macOS adds some, like -psn_...) are not files, unless a file by that name exists.
+    files = [a for a in sys.argv[1:] if not a.startswith("-") or Path(a).is_file()]
     if files:
         open_path(window, Path(files[0]))
     return app.exec()

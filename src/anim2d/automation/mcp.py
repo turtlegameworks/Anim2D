@@ -281,7 +281,9 @@ class McpServer:
             failed = [o for o in outcomes if not o.ok]
             body = {"ok": not failed, "steps": [o.to_json() for o in outcomes]}
             if failed and args.get("atomic", True):
-                body["note"] = "Rolled back: the batch changed nothing. Fix the failing step and run it again."
+                body["note"] = ("Rolled back: the batch changed nothing. Fix the failing step and run it again."
+                                if failed[-1].rolled_back else
+                                "Not rolled back: check the project (anim2d_inspect) before running steps again.")
             result = _text_result(_dump(body), bool(failed))
             for o in outcomes:
                 for img in o.images:

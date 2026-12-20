@@ -38,7 +38,7 @@ MODULE_COMMANDS = [
     (bake, "anim", "animations", ["bake", "simplify", "constrained_bones"]),
     (easing, "anim", "keys", ["bake_ease", "copy_curve", "paste_curve"]),
     (sequences, "anim", "animations", ["add_image_sequence"]),
-    (psd_import, "import", "import", ["import_psd", "resync_layers"]),
+    (psd_import, "import", "import", ["resync_layers"]),  # import_psd: _extras (checks for overwrites)
 ]
 
 
@@ -69,6 +69,7 @@ def build_registry() -> Registry:
     _fx(reg)
     _export(reg)
     _extras(reg)
+    _import_psd(reg)
     from .docs import register_help
     register_help(reg)
     return reg
@@ -240,8 +241,10 @@ def _project(reg: Registry) -> None:
         return {**outline(doc), "import_warnings": warnings}
 
     @reg.command("project.save", "project", descriptions={
-        "path": "Where to save (.anim2d is added). Default: the project's own file."})
-    def save(session, path: Path | None = None):
+        "path": "Where to save (.anim2d is added). Default: the project's own file.",
+        "overwrite": "Replace another file that is already at path (saving over the project's own file never "
+                     "needs it)."})
+    def save(session, path: Path | None = None, overwrite: bool = False):
         """Save the project (Save, or Save As with a path)."""
         from ..editor.document import PROJECT_SUFFIX
         doc = session.doc
@@ -249,14 +252,19 @@ def _project(reg: Registry) -> None:
             raise CommandError("This project has never been saved: give a path (e.g. ~/Documents/Anim2D/"
                                "Projects/hero.anim2d)")
         target = Path(path).with_suffix(PROJECT_SUFFIX) if path is not None else Path(doc.path)
+        own = doc.path is not None and target.resolve() == Path(doc.path).resolve()
+        if not own:
+            _refuse_overwrite([target], overwrite)
         target.parent.mkdir(parents=True, exist_ok=True)
         doc.save(target)
         session.saved(target)
         return {"saved": str(target)}
 
     @reg.command("project.save_copy", "project", mutates=False)
-    def save_copy(session, path: Path):
-        """Write a copy of the project to path; the open project keeps its own file."""
+    def save_copy(session, path: Path, overwrite: bool = False):
+        """Write a copy of the project to path; the open project keeps its own file. overwrite: replace a file
+        already there."""
+        _refuse_overwrite([path], overwrite)
         path.parent.mkdir(parents=True, exist_ok=True)
         session.doc.save_copy(path)
         return {"saved": str(path)}
@@ -281,6 +289,14 @@ def _project(reg: Registry) -> None:
         names = sorted(str(p.relative_to(root).with_suffix("")).replace("\\", "/")
                        for p in root.rglob("*") if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
         return {"images_dir": str(root), "images": names[:2000], "used": sorted(doc.used_images())}
+
+
+def _refuse_overwrite(paths, overwrite: bool) -> None:
+    """Files are only replaced when the caller says so."""
+    taken = [str(p) for p in paths if Path(p).exists()]
+    if taken and not overwrite:
+        raise CommandError(f"Already there: {', '.join(taken[:5])}{' ...' if len(taken) > 5 else ''}. Pass "
+                           "overwrite=true to replace, or choose another path.")
 
 
 def _check_discard(session, discard: bool) -> None:
@@ -469,6 +485,21 @@ def _fx(reg: Registry) -> None:
                 "warnings": report.warnings + result.report.warnings}
 
 
+def _import_psd(reg: Registry) -> None:
+    @reg.command("import.import_psd", "import", descriptions={
+        "bone": "Bone the layers' slots hang from (default: the root).",
+        "overwrite": "Replace the layer images of an earlier import of a file with this name (to update an "
+                     "import, import.resync_layers is usually what you want)."})
+    def import_psd(session, path: Path, bone: str | None = None, scale: float = 1.0, overwrite: bool = False):
+        """Add a .psd/.ora file's layers as slots (images saved under the images folder, in a folder named
+        after the file). import.resync_layers updates them when the file changes."""
+        doc = session.doc
+        if doc.images_dir:
+            folder = Path(doc.images_dir) / psd_import._safe(Path(path).stem)
+            _refuse_overwrite(list(folder.glob("*.png")) if folder.is_dir() else [], overwrite)
+        return psd_import.import_psd(doc, path, bone, scale)
+
+
 def _preset(session, preset_id: str):
     try:
         return session.library.get(preset_id)
@@ -519,14 +550,17 @@ def _export(reg: Registry) -> None:
     @reg.command("export.unity", "export", mutates=False, descriptions={
         "settings": "UnitySettings: project (Unity project folder), folder (default Assets/Spine), version "
                     "(4.0, 4.1, 4.2, 4.3 or 3.8), premultiply_alpha, scale. Default: the project's saved ones."})
-    def unity(session, settings: dict[str, Any] | None = None):
-        """Export straight into a Unity project for spine-unity (the Unity bridge)."""
-        from ..editor.unity_bridge import UnitySettings, export_to_unity
+    def unity(session, settings: dict[str, Any] | None = None, overwrite: bool = False):
+        """Export straight into a Unity project for spine-unity (the Unity bridge). Updating an earlier
+        export replaces its files: pass overwrite=true for that."""
+        from ..editor.unity_bridge import UnitySettings, export_to_unity, target_folder
         from .registry import convert
         s = UnitySettings.of(session.doc)
         if settings:
             merged = {**to_json(s), **settings}
             s = convert(merged, UnitySettings)
+        folder = target_folder(session.doc, s)
+        _refuse_overwrite([folder] if folder.is_dir() and any(folder.iterdir()) else [], overwrite)
         folder, warnings = export_to_unity(session.doc, s)
         return {"folder": str(folder), "warnings": warnings}
 
@@ -535,14 +569,21 @@ def _export(reg: Registry) -> None:
         "settings": "PackSettings: max_width, max_height, padding, rotation, scale, power_of_two, "
                     "premultiply_alpha, strip_whitespace, ..."})
     def pack_folder(session, input_dir: Path, output_dir: Path, name: str,
-                    settings: atlas.PackSettings | None = None):
-        """Texture packer: pack a folder of images into <name>.atlas and page PNGs."""
+                    settings: atlas.PackSettings | None = None, overwrite: bool = False):
+        """Texture packer: pack a folder of images into <name>.atlas and page PNGs. overwrite: replace an
+        earlier pack with that name in output_dir."""
+        if Path(output_dir).is_dir():
+            _refuse_overwrite([p for p in Path(output_dir).iterdir() if p.is_file() and p.name.startswith(name)
+                               and p.suffix.lower() in (".atlas", ".txt", ".png", ".jpg", ".jpeg")], overwrite)
         files = atlas.pack_folder(input_dir, output_dir, name, settings or atlas.PackSettings())
         return {"files": [str(f) for f in files]}
 
     @reg.command("atlas.unpack", "export", mutates=False)
-    def unpack(session, atlas_file: Path, output_dir: Path, images_dir: Path | None = None):
-        """Texture unpacker: cut an .atlas back into one image per region."""
+    def unpack(session, atlas_file: Path, output_dir: Path, images_dir: Path | None = None, overwrite: bool = False):
+        """Texture unpacker: cut an .atlas back into one image per region. output_dir must hold no images yet,
+        unless overwrite=true."""
+        if Path(output_dir).is_dir():
+            _refuse_overwrite([p for p in Path(output_dir).rglob("*.png")], overwrite)
         return {"files": [str(f) for f in atlas.unpack(atlas_file, output_dir, images_dir)]}
 
 

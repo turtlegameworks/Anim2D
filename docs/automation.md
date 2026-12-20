@@ -80,6 +80,8 @@ anim2d-cli --json inspect bones/arm
 anim2d-cli repl
 ```
 
+`--new` runs the command in a hidden Anim2D of its own with a fresh project, stopped when the command ends,
+instead of the Anim2D you have open. Image results never replace an existing file unless you add `--overwrite`.
 `--json` prints machine-readable output. The exit code is 0 on success, 1 when a command fails and 2 when
 Anim2D can't be reached. `anim2d-cli skill` prints a `SKILL.md` for agents that use skills.
 
@@ -89,4 +91,8 @@ Anim2D can't be reached. `anim2d-cli skill` prints a `SKILL.md` for agents that 
   (DNS rebinding protection).
 * Assistants can't run arbitrary code unless you turn on **Allow Python scripts**.
 * An assistant can't open or create a project over unsaved changes unless it asks to discard them.
+* Commands never replace an existing file (Save As over another project, a copy, an atlas, a Unity export, PSD
+  layer images) unless they pass `overwrite`. Saving the open project to its own file needs nothing.
+* A batch that writes files can't be atomic (files can't be rolled back): such commands run on their own or in
+  a batch with `atomic` off.
 * Turn the server off at any time in **Settings → AI & Automation**.

@@ -39,12 +39,12 @@ foreach ($mode in @("editor", "fx")) {
     }
 }
 # anim2d-cli.exe (the AI assistants' command line and stdio bridge), when it was built next to the program:
-# it starts a hidden Anim2D (no editor is running here), runs a command through it, and gets the answer.
+# --new starts a hidden Anim2D of its own from this build (never an editor that happens to be open), runs a
+# command through it, and stops it when the command ends.
 $cli = Join-Path (Split-Path $program) "anim2d-cli.exe"
 if (Test-Path $cli) {
-    $out = & $cli --json run add_bone parent=root name=selftest y=10 length=20 2>&1 | Out-String
+    $out = & $cli --new --json run add_bone parent=root name=selftest y=10 length=20 2>&1 | Out-String
     $code = $LASTEXITCODE
-    Get-Process -Name "Anim2D" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     if ($code -ne 0 -or $out -notmatch '"ok": true') {
         Write-Host "::error::anim2d-cli self-test failed (exit code $code)"
         Write-Host $out

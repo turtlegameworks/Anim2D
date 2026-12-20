@@ -129,13 +129,82 @@ def test_a_failing_command_changes_nothing(session):
     session.run("add_animation", {"name": "walk"})
     history = session.doc.history()
     before = session.doc.state_snapshot()
-    # set_curve records its undo step before it finds the key reference is no good
-    failed = session.run("set_curve", {"animation": "walk", "refs": [{"group": "bones", "owner": "nope",
-                                                                       "timeline": "rotate", "time": 0}],
-                                       "curve": [0.1, 0.2, 0.3, 2.0]})
-    assert failed.ok or True  # whatever it said, the document is as it was if it failed
-    if not failed.ok:
-        assert session.doc.state_snapshot() == before and session.doc.history() == history
+
+    @session.registry.command("test.half_done", "test")
+    def half_done(session):
+        """Changes the skeleton (with and without an undo step), then fails."""
+        session.doc.add_bone("root", name="half")
+        session.doc.data["skeleton"]["fps"] = 12
+        raise ValueError("stopped half way")
+    failed = session.run("test.half_done", {})
+    assert not failed.ok and "half way" in failed.error
+    assert session.doc.state_snapshot() == before and session.doc.history() == history
+
+
+def test_every_change_is_one_undo_step(session):
+    session.allow_scripts = True
+    doc = session.doc
+    assert session.run("script.python", {"code": "doc.data['skeleton']['fps'] = 24"}).ok  # edited without a step
+    assert doc.dirty and doc.undo_label() == "Python script"
+    assert session.run("undo", {}).ok and doc.fps == 30
+    assert session.run("redo", {}).ok and doc.fps == 24  # undo / redo commands keep the history as is
+
+    @session.registry.command("test.two_steps", "test")
+    def two_steps(session):
+        """Two recorded edits."""
+        session.doc.add_animation("extra")
+        session.doc.add_bone("root", name="two")
+    before = len(doc._undo)
+    assert session.run("test.two_steps", {}).ok and len(doc._undo) == before + 1
+    assert session.run("undo", {}).ok and not doc.has_bone("two") and "extra" not in doc.data["animations"]
+
+
+def test_hidden_parameters_are_refused(session):
+    out = session.run("set_bone", {"name": "root", "x": 20, "record": False})
+    assert not out.ok and "record" in out.error and session.doc.bone("root").get("x", 0) == 0
+
+
+def test_batches_roll_back_the_whole_project(session, tmp_path):
+    doc = session.doc
+    out = session.batch([{"command": "add_skeleton", "args": {"name": "extra", "switch": False}},
+                         {"command": "nope"}])
+    assert out[-1].rolled_back and not doc.other_skeletons and not doc.dirty
+    out = session.batch([{"command": "add_bone", "args": {"parent": "root"}},
+                         {"command": "project.save", "args": {"path": "x.anim2d"}}])
+    assert len(out) == 1 and not out[0].ok and "atomic" in out[0].error and len(doc.bones) == 1
+    out = session.batch([{"command": "add_bone", "args": {"parent": "root"}},
+                         {"command": "project.save_copy", "args": {"path": str(tmp_path / "copy.anim2d")}}],
+                        atomic=False)  # not atomic: file writes are fine
+    assert [o.ok for o in out] == [True, True] and (tmp_path / "copy.anim2d").is_file()
+
+
+def test_rollback_and_one_step_at_the_undo_limit(session):
+    from anim2d.editor.document import UNDO_LIMIT
+    doc = session.doc
+    for i in range(UNDO_LIMIT + 3):
+        doc.add_bone("root", name=f"b{i}")
+    assert len(doc._undo) == UNDO_LIMIT
+    out = session.batch([{"command": "add_bone", "args": {"parent": "root", "name": "z1"}},
+                         {"command": "add_bone", "args": {"parent": "root", "name": "z2"}}], label="Two")
+    assert out[-1].ok and doc.undo_label() == "Two" and len(doc._undo) <= UNDO_LIMIT
+    out = session.batch([{"command": "add_bone", "args": {"parent": "root", "name": "z3"}}, {"command": "nope"}])
+    assert out[-1].rolled_back and not doc.has_bone("z3") and doc.undo_label() == "Two"
+
+
+def test_files_are_only_replaced_when_asked(session, tmp_path):
+    session.run("add_bone", {"parent": "root", "name": "arm"})
+    taken = tmp_path / "other.anim2d"
+    taken.write_text("keep me")
+    out = session.run("project.save", {"path": str(taken)})
+    assert not out.ok and "overwrite" in out.error and taken.read_text() == "keep me"
+    assert session.run("project.save_copy", {"path": str(taken)}).error.startswith("Already there")
+    assert session.run("project.save", {"path": str(taken), "overwrite": True}).ok
+    assert session.run("project.save", {}).ok  # its own file: plain Save
+    images = tmp_path / "unpacked"
+    images.mkdir()
+    (images / "a.png").write_bytes(b"png")
+    out = session.run("atlas.unpack", {"atlas_file": str(tmp_path / "x.atlas"), "output_dir": str(images)})
+    assert not out.ok and "overwrite" in out.error
 
 
 def test_batch_is_atomic_and_one_undo_step(session):
@@ -408,6 +477,13 @@ def test_cli_against_a_server(server, capsys, tmp_path):
     out = tmp_path / "pose.png"
     assert cli.main([*port, "view", "--out", str(out), "--size", "96"]) == 0
     assert out.read_bytes()[:4] == b"\x89PNG"
+    assert cli.main([*port, "view", "--out", str(out), "--size", "96"]) == 1  # never replaced unasked
+    assert "--overwrite" in capsys.readouterr().err
+    assert cli.main([*port, "view", "--out", str(out), "--size", "96", "--overwrite"]) == 0
+    assert cli.main([*port, "view", "--out", str(tmp_path), "--overwrite"]) == 1  # a folder: a readable error
+    assert "could not write" in capsys.readouterr().err
+    assert cli.main([*port, "run", "project.info", "--args", "null"]) == 2
+    assert "JSON object" in capsys.readouterr().err
     assert cli.main([*port, "status"]) == 0 and "Anim2D" in capsys.readouterr().out
     assert cli.main([*port, "commands", "--group", "fx"]) == 0 and "fx.insert" in capsys.readouterr().out
     assert cli.main([*port, "help", "add_ik"]) == 0 and "add_ik(" in capsys.readouterr().out
@@ -515,6 +591,57 @@ def test_window_session_drives_the_editor(qapp, tmp_path):
         assert saved.ok and w.recent_projects()[0].endswith("p.anim2d")
     finally:
         w.close()
+
+
+def test_web_pages_and_a_stopped_server_are_refused(server):
+    request = urllib.request.Request(server.url, data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                                     method="POST", headers={"Content-Type": "text/plain"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with pytest.raises(urllib.error.HTTPError) as err:
+        opener.open(request, timeout=30)
+    assert err.value.code == 415  # a browser's simple POST, which skips the CORS preflight
+    conn = __import__("http.client").client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    conn.request("POST", "/mcp", body, {"Content-Type": "application/json"})
+    assert conn.getresponse().read() and True
+    httpd = server.httpd
+    server.httpd = None  # as stop() does first; the kept-alive connection is still open
+    try:
+        conn.request("POST", "/mcp", body, {"Content-Type": "application/json"})
+        assert conn.getresponse().status == 503
+    finally:
+        server.httpd = httpd
+        conn.close()
+
+
+def test_discovery_skips_files_that_vanish_and_stays_in_its_channel(monkeypatch, tmp_path):
+    from anim2d.automation import client
+    monkeypatch.setattr(client, "_discovery_dir", lambda: tmp_path)
+    (tmp_path / "app.json").write_text(json.dumps({"port": 1, "kind": "app"}))
+    real_stat = Path.stat
+
+    def stat(self, *a, **k):
+        if self.name == "app.json":
+            raise FileNotFoundError(self)
+        return real_stat(self, *a, **k)
+    monkeypatch.setattr(Path, "stat", stat)
+    assert client.discovered() == []
+    monkeypatch.setattr(Path, "stat", real_stat)
+    tried = []
+    monkeypatch.setattr(client, "probe", lambda base, timeout=0: tried.append(base))
+    monkeypatch.setattr("anim2d.resources.is_dev_build", lambda: True)
+    client.find_server()
+    assert "http://127.0.0.1:47822" in tried and "http://127.0.0.1:47821" not in tried
+
+
+def test_headless_start_gives_up_at_the_deadline(monkeypatch):
+    from anim2d.automation import client
+    monkeypatch.setattr(client, "server_command", lambda: [sys.executable, "-c", "import time; time.sleep(30)"])
+    import time
+    start = time.monotonic()
+    with pytest.raises(client.ClientError, match="in time"):
+        client.start_headless(timeout=1.0)
+    assert time.monotonic() - start < 10
 
 
 def test_launcher_help_and_version(monkeypatch, capsys):

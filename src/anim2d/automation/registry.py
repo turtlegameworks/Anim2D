@@ -111,6 +111,10 @@ class Command:
         """JSON arguments -> Python keyword arguments, checked against the signature."""
         args = dict(args or {})
         known = {p.name: p for p in self.params}
+        hidden = sorted(k for k in args if k in HIDDEN_PARAMS)
+        if hidden:  # plumbing (record=False would skip the undo checkpoint), even where **fields takes extras
+            raise CommandError(f"{self.name} has no argument {', '.join(repr(k) for k in hidden)}. "
+                               f"Signature: {self.signature()}")
         unknown = [k for k in args if k not in known]
         if unknown and self.extra is None:
             hints = []

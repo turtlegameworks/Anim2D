@@ -149,6 +149,7 @@ def test_failed_builds_do_not_count_as_builds(tool):
     failed = tool.BUILDS / "20261024-100000-bbbbbbb-failed"
     failed.mkdir()
     (failed / "build.log").write_text("error")
+    (failed / f"{tool.PROGRAM}.exe").write_bytes(b"")  # the program built, anim2d-cli didn't
     assert tool.builds() == [good], "only finished builds count towards --keep"
     assert tool.folders() == [failed, good]
 

@@ -175,6 +175,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8"), extra=extra)
 
     def _allowed(self) -> bool:
+        if not self.server_ref.running:  # turned off: a kept-alive connection gets nothing more
+            self.close_connection = True
+            self._json(503, _error(None, -32000, "Anim2D's automation server is off"), {"Connection": "close"})
+            return False
         if not loopback_host(self.headers.get("Host")) or not loopback_origin(self.headers.get("Origin")):
             self.close_connection = True  # its body (unread) must not be taken for the next request
             self._json(403, _error(None, -32000, "Forbidden: Anim2D's automation server only answers local clients"),
@@ -212,6 +216,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if urlsplit(self.path).path != "/mcp":
             self._json(404, {"error": "not found", "mcp": self.server_ref.url})
+            return
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            # Browsers send text/plain or form posts without asking first; application/json needs a CORS
+            # preflight, which this server never grants. So web pages can't drive Anim2D.
+            self.close_connection = True
+            self._json(415, _error(None, -32600, "Content-Type must be application/json"), {"Connection": "close"})
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)

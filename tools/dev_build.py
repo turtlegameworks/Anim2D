@@ -67,7 +67,7 @@ def folders() -> list[Path]:
 
 def builds() -> list[Path]:
     """Finished test builds (with their program), newest first. Failed builds don't count."""
-    return [p for p in folders() if (p / f"{PROGRAM}.exe").is_file()]
+    return [p for p in folders() if (p / f"{PROGRAM}.exe").is_file() and not p.name.endswith("-failed")]
 
 
 def remove(targets: list[Path], quiet: bool = False) -> int:

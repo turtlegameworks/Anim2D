@@ -11,6 +11,7 @@ server.py hands calls over with an executor).
 from __future__ import annotations
 
 import io
+import json
 import logging
 import time
 import traceback
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..editor.document import UNDO_LIMIT
 from .registry import CommandError, ImageResult, Registry, to_json
 
 log = logging.getLogger(__name__)
@@ -33,6 +35,7 @@ class Outcome:
     error: str = ""
     images: list[ImageResult] = field(default_factory=list)
     seconds: float = 0.0
+    rolled_back: bool | None = None  # a failed step of an atomic batch: whether the batch was undone
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"command": self.command, "ok": self.ok}
@@ -119,6 +122,8 @@ class Session:
             if cmd.mutates:
                 mark = _Mark(self.doc)
             value = cmd.func(self, **kwargs)
+            if mark is not None:  # whatever the command changed is one undo step
+                mark.record(self.doc, "Python script" if name == "script.python" else None)
         except Exception as exc:  # editor errors (EditorError, KeyError for missing names, ...) go back as text
             if mark is not None and mark.changed(self.doc):
                 mark.restore(self.doc)
@@ -134,6 +139,13 @@ class Session:
         if not isinstance(steps, list) or not all(isinstance(s, dict) and isinstance(s.get("command"), str)
                                                   for s in steps):
             return [Outcome("batch", False, error="steps must be a list of {\"command\": name, \"args\": {...}}")]
+        if atomic:
+            final = [s["command"] for s in steps if s["command"] in NOT_UNDOABLE]
+            if final:
+                return [Outcome(final[0], False, error=(
+                    f"{final[0]} writes files or replaces the project, which a rollback can't undo, so it can't "
+                    "be part of an atomic batch. Run it on its own after the batch, or pass atomic=false."),
+                    rolled_back=True)]
         doc = self.doc
         mark = _Mark(doc)
         out: list[Outcome] = []
@@ -141,14 +153,15 @@ class Session:
             outcome = self.run(step["command"], step.get("args") or {})
             out.append(outcome)
             if not outcome.ok and atomic:
-                if mark.restore(self.doc):
+                outcome.rolled_back = mark.restore(self.doc)
+                if outcome.rolled_back:
                     outcome.error += " (the batch was rolled back: nothing it did is kept)"
                 else:
-                    outcome.error += (" (the steps before it could not be rolled back: they switched documents "
-                                      "or filled the undo history; undo them in the editor)")
+                    outcome.error += (" (the steps before it could not be rolled back because the open project "
+                                      "was replaced; check it before running them again)")
                 return out
         if atomic:
-            mark.squash(self.doc, label or f"Assistant: {len(steps)} steps")
+            mark.record(self.doc, label or f"Assistant: {len(steps)} steps")
         return out
 
     def run_python(self, code: str) -> dict[str, Any]:
@@ -190,40 +203,77 @@ def _describe(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc} (an unexpected error; details are in the Anim2D log)"
 
 
+# Commands whose effects a rollback can't take back: they write files or replace the open project (and a
+# script can do anything). Refused inside an atomic batch.
+NOT_UNDOABLE = {"project.new", "project.open", "project.save", "project.save_copy", "export.media", "export.video",
+                "export.frames", "export.unity", "export_spine_json", "atlas.pack_folder", "atlas.unpack",
+                "fx.generate", "import.import_psd", "import.resync_layers", "script.python"}
+
+
 class _Mark:
-    """The document as it was before a batch: to roll back, or to fold the batch into one undo step."""
+    """The whole project as it was before a command or batch: to roll it back, or to make what it did one
+    undo step. Keeps its own copy of the undo history, so the history's size limit doesn't matter."""
 
     def __init__(self, doc) -> None:
         self.doc = doc
         self.skeleton = doc.skeleton_name
         self.snapshot = doc.state_snapshot()
-        self.undo = len(doc._undo)
-        self.undo_top = doc._undo[-1] if doc._undo else None
+        self.undo = list(doc._undo)
         self.redo = list(doc._redo)
         self.dirty = doc.dirty
+        self.images_dir = doc.images_dir
+        self.path = doc.path
+        self.settings = json.dumps(to_json(doc.project_settings))
+        self.order = list(doc._skeleton_order)
+        self.others = {name: (json.dumps(data), list(undo), list(redo))
+                       for name, (data, undo, redo) in doc.other_skeletons.items()}
 
-    def _same(self, doc) -> bool:
-        return (doc is self.doc and doc.skeleton_name == self.skeleton and len(doc._undo) >= self.undo
-                and (doc._undo[self.undo - 1] if self.undo else None) is self.undo_top)
+    def _others_now(self, doc) -> dict:
+        return {name: (json.dumps(data), list(undo), list(redo)) for name, (data, undo, redo)
+                in doc.other_skeletons.items()}
 
     def changed(self, doc) -> bool:
-        return doc is not self.doc or len(doc._undo) != self.undo or doc.state_snapshot() != self.snapshot
+        return (doc is not self.doc or doc.skeleton_name != self.skeleton or doc._undo != self.undo
+                or doc.images_dir != self.images_dir or doc.state_snapshot() != self.snapshot
+                or self._others_now(doc) != self.others)
 
     def restore(self, doc) -> bool:
-        if not self._same(doc):
+        """Put everything back; False when the open project was replaced meanwhile (that can't be undone)."""
+        if doc is not self.doc:
             return False
+        doc.skeleton_name = self.skeleton
         doc.restore_snapshot(self.snapshot)
-        del doc._undo[self.undo:]
+        doc._undo[:] = self.undo
         doc._redo[:] = self.redo
+        doc.other_skeletons = {name: (json.loads(data), list(undo), list(redo))
+                               for name, (data, undo, redo) in self.others.items()}
+        doc._skeleton_order[:] = self.order
+        doc.project_settings = json.loads(self.settings)
+        doc.images_dir = self.images_dir
+        doc.path = self.path
         doc.dirty = self.dirty
         doc.revision += 1
         doc.notify()
         return True
 
-    def squash(self, doc, label: str) -> None:
-        if not self._same(doc) or len(doc._undo) - self.undo < 2:
+    def record(self, doc, label: str | None = None) -> None:
+        """Make the edits since the mark one undo step: steps recorded by the commands are folded into one
+        (named label, else the last step's name); a change made without recording one gets one."""
+        if doc is not self.doc or doc.skeleton_name != self.skeleton:
+            return  # switched skeletons: each keeps its own history
+        before = {id(entry) for entry in self.undo}
+        new = [entry for entry in doc._undo if id(entry) not in before]
+        old = [entry for entry in doc._undo if id(entry) in before]
+        if old != self.undo[len(self.undo) - len(old):] or (not new and old != self.undo):
+            return  # undo / redo moved through the history: leave it as they left it
+        if not new:
+            if doc.state_snapshot() == self.snapshot:
+                return  # nothing changed
+            new = [(label or "Assistant edit", self.snapshot)]
+            doc._redo.clear()
+            doc.revision += 1
+            doc.dirty = True
+        elif len(new) == 1 and label is None:
             return
-        first = doc._undo[self.undo]
-        del doc._undo[self.undo:]
-        doc._undo.append((label, first[1]))
+        doc._undo[:] = old[-(UNDO_LIMIT - 1):] + [(label or new[-1][0], new[0][1])]
         doc.notify()  # the History panel shows the one step
