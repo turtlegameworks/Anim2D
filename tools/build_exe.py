@@ -5,6 +5,7 @@ r"""Builds the Windows program and its installer with PyInstaller.
 
 Output:
   dist\Anim2D.exe                    the program (both tools; --fx-builder opens the FX builder)
+  dist\anim2d-cli.exe                the command line and stdio MCP bridge for AI assistants (small, no Qt)
   dist\Anim2D-Setup-<version>.exe    per-user installer with Start-menu/desktop shortcuts and uninstaller
 
 Verify a build: Anim2D.exe --self-test <folder>   /   Anim2D.exe --fx-builder --self-test <folder>
@@ -33,12 +34,15 @@ QT_EXCLUDES = ["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6
 
 
 def pyinstaller(name: str, script: Path, *, data: list[tuple[Path, str]], excludes: list[str],
-                distpath: Path, icon: Path = ICON, work: Path = BUILD, log=None, extra: list[str] = ()) -> Path:
+                distpath: Path, icon: Path = ICON, work: Path = BUILD, log=None, extra: list[str] = (),
+                windowed: bool = True) -> Path:
     """One windowed program: a single .exe on Windows, an .app bundle (one folder) on macOS. work holds
     PyInstaller's spec and work files; log, if given, is a file that receives PyInstaller's output instead
-    of the console (tools/dev_build.py); extra are more PyInstaller options (tools/build_mac.py)."""
-    bundle = "--onedir" if sys.platform == "darwin" else "--onefile"  # a onefile .app is deprecated
-    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", bundle, "--windowed", *extra,
+    of the console (tools/dev_build.py); extra are more PyInstaller options (tools/build_mac.py).
+    windowed=False: a console program, always a single file (anim2d-cli.exe)."""
+    bundle = "--onedir" if sys.platform == "darwin" and windowed else "--onefile"  # a onefile .app is deprecated
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", bundle,
+            "--windowed" if windowed else "--console", *extra,
             "--name", name, "--icon", str(icon), "--paths", str(ROOT / "src"),
             "--distpath", str(distpath), "--workpath", str(work / "pyinstaller" / name), "--specpath", str(work)]
     for source, dest in data:
@@ -46,7 +50,9 @@ def pyinstaller(name: str, script: Path, *, data: list[tuple[Path, str]], exclud
     for module in excludes:
         args += ["--exclude-module", module]
     subprocess.run([*args, str(script)], check=True, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT if log else None)
-    return distpath / (f"{name}.app" if sys.platform == "darwin" else f"{name}.exe")
+    if sys.platform == "darwin":
+        return distpath / (f"{name}.app" if windowed else name)
+    return distpath / (f"{name}.exe" if sys.platform == "win32" else name)
 
 
 def launcher_script() -> Path:
@@ -55,6 +61,32 @@ def launcher_script() -> Path:
     program_script = launchers / "Anim2D.py"
     program_script.write_text("from anim2d.launcher import main\nraise SystemExit(main())\n", encoding="utf-8")
     return program_script
+
+
+# anim2d-cli.exe: the standard-library client (anim2d.automation.cli). It reaches the editor's automation
+# server, or starts Anim2D.exe --automation-server next to it, so it needs neither Qt nor Pillow.
+CLI_NAME = "anim2d-cli"
+CLI_EXCLUDES = ["PySide6", "shiboken6", "PIL", "numpy", "tkinter", "pytest", "truststore",
+                # the editor side of the package, which the client reaches through the server instead
+                "anim2d.editor", "anim2d.preview", "anim2d.ui", "anim2d.generation", "anim2d.formats",
+                "anim2d.templates", "anim2d.packaging", "anim2d.presets", "anim2d.models", "anim2d.validation",
+                "anim2d.spine_adapters", "anim2d.automation.host", "anim2d.automation.session",
+                "anim2d.automation.catalog", "anim2d.automation.render"]
+
+
+def cli_script(work: Path = BUILD) -> Path:
+    launchers = work / "launchers"
+    launchers.mkdir(parents=True, exist_ok=True)
+    script = launchers / f"{CLI_NAME}.py"
+    script.write_text("from anim2d.automation.cli import main\nraise SystemExit(main())\n", encoding="utf-8")
+    return script
+
+
+def build_cli(distpath: Path, work: Path = BUILD, log=None, icon: Path = ICON,
+              data: list[tuple[Path, str]] = ()) -> Path:
+    """data: build_info.json for a test build, so it finds the test build's server, not the installed one's."""
+    return pyinstaller(CLI_NAME, cli_script(work), data=list(data), excludes=CLI_EXCLUDES, distpath=distpath,
+                       icon=icon, work=work, log=log, windowed=False)
 
 
 # Resources go where anim2d.resources.bundle_root() looks for them: <bundle>/anim2d/...
@@ -66,6 +98,8 @@ def main() -> None:
     dist = Path(sys.argv[sys.argv.index("--dist") + 1]).resolve() if "--dist" in sys.argv else DIST
     program = pyinstaller("Anim2D", launcher_script(), data=PROGRAM_DATA, excludes=QT_EXCLUDES, distpath=dist)
     print(f"built {program}")
+    cli = build_cli(dist)
+    print(f"built {cli}")
 
     version_file = BUILD / "VERSION"
     version_file.write_text(VERSION + "\n", encoding="utf-8")
@@ -74,7 +108,7 @@ def main() -> None:
     uninstaller = pyinstaller("uninstaller", setup_script, data=[(ICON, "payload"), (version_file, "payload")],
                               excludes=small, distpath=BUILD / "uninstaller")
     setup = pyinstaller(f"Anim2D-Setup-{VERSION}", setup_script,
-                        data=[(program, "payload"), (uninstaller, "payload"), (ICON, "payload"),
+                        data=[(program, "payload"), (cli, "payload"), (uninstaller, "payload"), (ICON, "payload"),
                               (version_file, "payload")],
                         excludes=small, distpath=dist)
     print(f"built {setup}")

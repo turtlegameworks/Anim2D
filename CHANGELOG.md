@@ -3,6 +3,23 @@
 All notable changes to Anim2D. Versions follow [semantic versioning](https://semver.org/). Before 1.0,
 minor versions may change file formats, but older files keep opening.
 
+## 0.23.0 (2026-12-20)
+
+AI assistants and scripts can drive Anim2D: a built-in MCP server and the anim2d-cli command line.
+
+### Added
+
+* **AI & automation**: Anim2D runs an [MCP](https://modelcontextprotocol.io) server on `127.0.0.1` while it is
+  open, so AI assistants (Claude, ChatGPT / Codex, Gemini, Cursor, VS Code, Windsurf) and scripts can rig,
+  animate, ease, optimize, add FX and export. A few generic tools (help, inspect, run, batch, view) reach about
+  220 commands, each documented by Anim2D itself. Changes show up live and undo like your own; a batch is one
+  undo step and rolls back if a step fails. See [AI & automation](docs/automation.md).
+* **Settings → AI & Automation**: turn the server on or off, change its port, allow Python scripts (off by
+  default), and copy the setup for your assistant.
+* **anim2d-cli** (installed next to Anim2D): the same commands from a terminal, with `--json` output, a REPL,
+  and a stdio MCP bridge for assistants that start servers as programs. It starts a hidden Anim2D when none is
+  open.
+
 ## 0.22.0 (2026-12-13)
 
 Lighter exports: a vertex limit, one power-of-two atlas page, and a Reduce vertices slider.

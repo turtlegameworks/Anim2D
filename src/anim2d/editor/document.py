@@ -15,6 +15,7 @@ import copy
 import json
 import math
 import os
+import tempfile
 import re
 import shutil
 from dataclasses import dataclass
@@ -2098,9 +2099,16 @@ class Document(ConstraintsMixin, ShapesMixin, SkinsMixin, BoneOpsMixin):
             project["skeletons"] = {n: self.skeleton_data(n) for n in self.skeleton_names()}
         if self.project_settings:
             project["settings"] = self._settings_for(path)
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_text(json.dumps(project, indent=1) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        # A temporary file of our own next to it (never one that is already there), then swapped in.
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(project, indent=1) + "\n")
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def load(cls, path: Path) -> "Document":

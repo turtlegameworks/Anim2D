@@ -20,6 +20,7 @@ def isolated_user_library(tmp_path, monkeypatch):
     (updates, logs) and the home folder."""
     path = tmp_path / "user_templates"
     monkeypatch.setenv("ANIM2D_USER_LIBRARY", str(path))
+    monkeypatch.setenv("ANIM2D_AUTOMATION", "0")  # editor windows don't start the MCP server in tests
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
