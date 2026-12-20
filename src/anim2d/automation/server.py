@@ -174,8 +174,24 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, value: Any, extra: dict[str, str] | None = None) -> None:
         self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8"), extra=extra)
 
-    def _allowed(self) -> bool:
+    def _drain(self) -> None:
+        """Read the body of a request that is refused, so closing the connection doesn't reset it before the
+        client has read the answer (Windows does that when unread data is left)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        if 0 < length <= MAX_BODY:
+            self.connection.settimeout(5)
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+
+    def _allowed(self, body_read: bool = False) -> bool:
         if not self.server_ref.running:  # turned off: a kept-alive connection gets nothing more
+            if not body_read:
+                self._drain()
             self.close_connection = True
             self._json(503, _error(None, -32000, "Anim2D's automation server is off"), {"Connection": "close"})
             return False
@@ -221,6 +237,7 @@ class _Handler(BaseHTTPRequestHandler):
         if content_type != "application/json":
             # Browsers send text/plain or form posts without asking first; application/json needs a CORS
             # preflight, which this server never grants. So web pages can't drive Anim2D.
+            self._drain()
             self.close_connection = True
             self._json(415, _error(None, -32600, "Content-Type must be application/json"), {"Connection": "close"})
             return
@@ -235,7 +252,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         raw = self.rfile.read(length)
         if not self.server_ref.running:  # turned off while the body was arriving: run nothing
-            self._allowed()
+            self._allowed(body_read=True)
             return
         try:
             message = json.loads(raw.decode("utf-8") or "null")
