@@ -3,7 +3,9 @@
 All notable changes to Anim2D. Versions follow [semantic versioning](https://semver.org/). Before 1.0,
 minor versions may change file formats, but older files keep opening.
 
-## Unreleased
+## 0.23.0 (2026-12-20)
+
+AI assistants and scripts can drive Anim2D: a built-in MCP server and the anim2d-cli command line.
 
 ### Added
 
