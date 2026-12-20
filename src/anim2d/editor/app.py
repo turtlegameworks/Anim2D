@@ -159,8 +159,9 @@ def main() -> int:
         except Exception:  # report any failure of the build check
             _write_failure(Path(sys.argv[2]))
             return 1
-    if len(sys.argv) > 1:
-        open_path(window, Path(sys.argv[1]))
+    files = [a for a in sys.argv[1:] if not a.startswith("-")]  # options (macOS adds some) are not files
+    if files:
+        open_path(window, Path(files[0]))
     return app.exec()
 
 

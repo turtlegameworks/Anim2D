@@ -24,8 +24,24 @@ def _attach_console() -> None:
             sys.stdin = open("CONIN$", encoding="utf-8", errors="replace")  # noqa: SIM115
 
 
+USAGE = """Anim2D {version}: 2D skeletal animation editor.
+
+  Anim2D [FILE]                open the editor (with a .anim2d project or a Spine JSON)
+  Anim2D --fx-builder          open the FX Builder
+  Anim2D --cli COMMAND ...     command line for scripts and AI assistants (Anim2D --cli help)
+  Anim2D --mcp                 stdio MCP server for AI assistants
+  Anim2D --automation-server   headless automation server (no window)
+  Anim2D --help, --version     this help, the version
+"""
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args[:1] in (["--help"], ["-h"], ["--version"], ["-V"]):
+        from . import __version__
+        _attach_console()
+        print(__version__ if args[0] in ("--version", "-V") else USAGE.format(version=__version__))
+        return 0
     if args[:1] in (["--cli"], ["--mcp"], ["--automation-server"]):
         from .automation.cli import main as cli
         if args[0] == "--cli":

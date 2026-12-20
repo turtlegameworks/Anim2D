@@ -515,3 +515,14 @@ def test_window_session_drives_the_editor(qapp, tmp_path):
         assert saved.ok and w.recent_projects()[0].endswith("p.anim2d")
     finally:
         w.close()
+
+
+def test_launcher_help_and_version(monkeypatch, capsys):
+    """`Anim2D --help` prints usage instead of trying to open a file called --help."""
+    from anim2d import __version__, launcher
+    monkeypatch.setattr(sys, "argv", ["Anim2D", "--help"])
+    assert launcher.main() == 0
+    assert "--cli" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["Anim2D", "--version"])
+    assert launcher.main() == 0
+    assert capsys.readouterr().out.strip() == __version__
