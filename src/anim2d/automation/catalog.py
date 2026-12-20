@@ -572,10 +572,13 @@ def _export(reg: Registry) -> None:
                     settings: atlas.PackSettings | None = None, overwrite: bool = False):
         """Texture packer: pack a folder of images into <name>.atlas and page PNGs. overwrite: replace an
         earlier pack with that name in output_dir."""
-        if Path(output_dir).is_dir():
+        settings = settings or atlas.PackSettings()
+        outputs = {(settings.atlas_extension or ".atlas").lower(), ".png", ".jpg", ".jpeg"}
+        if Path(output_dir).is_dir():  # the atlas and its pages: <name><ext>, <name>.png, <name>2.png, ...
             _refuse_overwrite([p for p in Path(output_dir).iterdir() if p.is_file() and p.name.startswith(name)
-                               and p.suffix.lower() in (".atlas", ".txt", ".png", ".jpg", ".jpeg")], overwrite)
-        files = atlas.pack_folder(input_dir, output_dir, name, settings or atlas.PackSettings())
+                               and (p.suffix.lower() in outputs or p.name.lower().endswith(tuple(outputs)))],
+                              overwrite)
+        files = atlas.pack_folder(input_dir, output_dir, name, settings)
         return {"files": [str(f) for f in files]}
 
     @reg.command("atlas.unpack", "export", mutates=False)

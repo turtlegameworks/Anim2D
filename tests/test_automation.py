@@ -191,6 +191,57 @@ def test_rollback_and_one_step_at_the_undo_limit(session):
     assert out[-1].rolled_back and not doc.has_bone("z3") and doc.undo_label() == "Two"
 
 
+def test_atlas_outputs_with_their_own_extension_are_protected(session, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "hero.json").write_text("keep")
+    result = session.run("atlas.pack_folder", {"input_dir": str(tmp_path), "output_dir": str(out), "name": "hero",
+                                               "settings": {"atlas_extension": ".json"}})
+    assert not result.ok and "overwrite" in result.error and (out / "hero.json").read_text() == "keep"
+
+
+def test_saving_never_uses_a_file_that_is_already_there(tmp_path):
+    doc = Document()
+    stray = tmp_path / ".hero.anim2d.tmp"
+    stray.write_text("someone else's")
+    doc.save_copy(tmp_path / "hero.anim2d")
+    assert stray.read_text() == "someone else's" and (tmp_path / "hero.anim2d").is_file()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".hero.anim2d.tmp", "hero.anim2d"]
+
+
+def test_automation_waits_for_dialogs_and_stops_when_turned_off(qapp):
+    from PySide6.QtWidgets import QDialog
+    from anim2d.automation import host as host_mod
+    from anim2d.automation.host import AutomationHost
+    from anim2d.automation.mcp import McpError
+    host = AutomationHost()
+    with pytest.raises(McpError, match="turned off"):
+        host._guarded(lambda session: "ran")
+    # A call that arrives while the user has a dialog open waits until it is closed.
+    import time
+    dialog = QDialog()
+    dialog.setModal(True)
+    dialog.show()
+    qapp.processEvents()
+    assert host_mod._modal_open()
+    done = []
+    worker = threading.Thread(target=lambda: done.append(host.executor.call(lambda: "ran")))
+    worker.start()
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        qapp.processEvents()
+    assert not done
+    dialog.close()
+    end = time.monotonic() + 5
+    while not done and time.monotonic() < end:
+        qapp.processEvents()
+    worker.join(5)
+    assert done == ["ran"]
+    import shiboken6
+    shiboken6.delete(dialog)  # now, not at interpreter exit after the application is gone
+    shiboken6.delete(host)
+
+
 def test_files_are_only_replaced_when_asked(session, tmp_path):
     session.run("add_bone", {"parent": "root", "name": "arm"})
     taken = tmp_path / "other.anim2d"

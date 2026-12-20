@@ -93,8 +93,10 @@ class QtExecutor(QObject):
 
     @Slot(object)
     def _run(self, job: _Job) -> None:
-        if self._busy:  # we are inside another call's nested event loop: wait for it to finish
-            QTimer.singleShot(25, lambda: self._run(job))
+        if self._busy or _modal_open():
+            # Inside another call's nested event loop, or the user has a dialog open (a file chooser after
+            # "discard changes?", Settings, an export in progress): wait until it is done.
+            QTimer.singleShot(50, lambda: self._run(job))
             return
         self._busy = True
         try:
@@ -104,6 +106,12 @@ class QtExecutor(QObject):
         finally:
             self._busy = False
             job.done.set()
+
+
+def _modal_open() -> bool:
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    return isinstance(app, QApplication) and app.activeModalWidget() is not None
 
 
 class AutomationHost(QObject):
@@ -117,7 +125,7 @@ class AutomationHost(QObject):
         self.settings = AutomationSettings()
         self.session = Session(state=state, window=window, library=library)
         self.executor = QtExecutor(self)
-        self.mcp = McpServer(lambda fn: self.executor.call(lambda: fn(self.session)),
+        self.mcp = McpServer(lambda fn: self.executor.call(lambda: self._guarded(fn)),
                              allow_scripts=lambda: self.session.allow_scripts)
         self.kind = kind
         self.server: AutomationServer | None = None
@@ -126,6 +134,13 @@ class AutomationHost(QObject):
     @property
     def running(self) -> bool:
         return self.server is not None and self.server.running
+
+    def _guarded(self, fn):
+        """On the main thread: a call accepted before the server was turned off doesn't run."""
+        if not self.running:
+            from .mcp import McpError
+            raise McpError(-32000, "Anim2D's automation server was turned off", status=503)
+        return fn(self.session)
 
     @property
     def url(self) -> str:
